@@ -3,6 +3,7 @@ package org.aircastify.app.cast
 import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
@@ -32,8 +33,11 @@ interface LiveStream : Closeable {
     val input: InputStream
 }
 
-/** Small HTTP server the TV reads from. Paths contain a random token, so other devices cannot guess them. */
-class MediaServer : Closeable {
+/**
+ * Small HTTP server the TV reads from. Paths contain a random token, so other devices cannot guess them.
+ * With [address] it only listens there, for example on 127.0.0.1 for programs on this phone.
+ */
+class MediaServer(private val address: InetAddress? = null) : Closeable {
     data class Published(val video: String, val subtitles: String?)
 
     private sealed interface Content
@@ -53,7 +57,7 @@ class MediaServer : Closeable {
     @Synchronized
     private fun start(): Int {
         listener?.let { return it.localPort }
-        val listener = try { ServerSocket(0) } catch (_: IOException) { throw CastError("Could not open a network socket.") }
+        val listener = try { ServerSocket(0, 50, address) } catch (_: IOException) { throw CastError("Could not open a network socket.") }
         this.listener = listener
         thread(name = "media-server-accept", isDaemon = true) {
             while (!listener.isClosed) {
@@ -75,6 +79,14 @@ class MediaServer : Closeable {
         if (subtitles != null) new["/$token/subtitles.srt"] = File(subtitles)
         replace(new, published.subtitles)
         return published
+    }
+
+    /** Offers one more file next to what is there already, until [unpublish]. [name] ends the address, since ffmpeg looks at the extension. */
+    suspend fun add(file: FileSource, name: String, host: String): String {
+        val port = withContext(Dispatchers.IO) { start() }
+        val path = "/${UUID.randomUUID()}/${name.map { if (it.isAsciiLetterOrDigit() || it == '.') it else '_' }.joinToString("")}"
+        synchronized(this) { contents = contents + (path to File(file)) }
+        return "http://$host:$port$path"
     }
 
     /** Publishes a stream that is produced while the TV plays it. It cannot be rewound, only restarted. */
@@ -217,6 +229,8 @@ class MediaServer : Closeable {
 
     private fun finish(socket: Socket, status: String, vararg headers: String) =
         socket.getOutputStream().write(head(status, headers.toList() + "Content-Length: 0"))
+
+    private fun Char.isAsciiLetterOrDigit() = this in 'a'..'z' || this in 'A'..'Z' || this in '0'..'9'
 
     companion object {
         private const val MAX_CONNECTIONS = 32

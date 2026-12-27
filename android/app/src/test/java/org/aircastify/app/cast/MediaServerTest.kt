@@ -3,6 +3,8 @@ package org.aircastify.app.cast
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.net.InetAddress
+import java.net.NetworkInterface
 import java.net.Socket
 import java.net.URL
 import java.util.concurrent.CountDownLatch
@@ -17,6 +19,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -151,6 +154,20 @@ class MediaServerTest {
         assertEquals(200, get(second).status)
         server.unpublish()
         assertEquals(404, get(second).status)
+    }
+
+    @Test fun offersSeveralFilesOnThisDeviceOnly() = runBlocking {
+        MediaServer(InetAddress.getByName(host)).use { local ->
+            val (first, second) = List(2) { Bytes(10 + it) }
+            val urls = listOf(local.add(first, "Il film è qui.MKV", host), local.add(second, "", host))
+            assertTrue(urls[0].endsWith("/Il_film___qui.MKV"))
+            assertArrayEquals(first.bytes, get(urls[0]).body)
+            assertArrayEquals(second.bytes, get(urls[1]).body)
+            val outside = NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }.filter { !it.isLoopbackAddress }
+            for (address in outside) assertThrows(IOException::class.java) { Socket(address, URL(urls[0]).port).close() }
+            local.unpublish()
+            assertEquals(404, get(urls[0]).status)
+        }
     }
 
     @Test fun announcesSubtitles() = runBlocking {

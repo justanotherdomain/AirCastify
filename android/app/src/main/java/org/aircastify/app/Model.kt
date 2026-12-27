@@ -58,6 +58,7 @@ data class CasterState(
     val openingTorrents: Int = 0,
     val preparing: Boolean = false,
     val casting: Boolean = false,
+    val playing: QueueItem? = null, // what the TV shows, which can differ from the selected item
     val paused: Boolean = false,
     val position: Double = 0.0,
     val tvVolume: Int? = null, // 0 to 100, null when the TV doesn't offer it

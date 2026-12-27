@@ -1,0 +1,9 @@
+.gradle/
+.kotlin/
+.build/
+build/
+local.properties
+# Made by ffmpeg.sh and torrent.sh
+app/src/main/jniLibs/
+app/src/main/assets/licenses/ffmpeg.txt
+app/src/main/assets/licenses/torrent.txt

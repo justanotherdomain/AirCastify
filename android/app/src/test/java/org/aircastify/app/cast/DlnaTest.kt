@@ -285,6 +285,15 @@ class DlnaTest {
         }
     }
 
+    @Test fun tiesEveryConnectionToTheLocalNetwork() = runBlocking {
+        FakeTv().use { fake ->
+            var tied = 0
+            Dlna.bindSocket = { assertFalse(it.isConnected); tied++ }
+            try { Dlna.status(fake.television) } finally { Dlna.bindSocket = {} }
+            assertEquals(2, tied)
+        }
+    }
+
     @Test fun cancellingStopsWaitingForAReply() = runBlocking {
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { silent ->
             val closed = CountDownLatch(1)

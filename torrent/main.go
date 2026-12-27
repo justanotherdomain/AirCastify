@@ -9,7 +9,6 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -35,7 +34,7 @@ func main() {
 		fail(fmt.Errorf("usage: aircastify-torrent <magnet or .torrent> <cache folder>"))
 	}
 	go func() {
-		io.Copy(io.Discard, os.Stdin)
+		listen(os.Stdin)
 		os.Exit(0)
 	}()
 	client, err := torrent.NewClient(config(os.Args[2]))
@@ -46,6 +45,7 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
+	watch(t)
 	<-t.GotInfo()
 	videos, handler, listener, err := serve(t)
 	if err != nil {
@@ -65,6 +65,7 @@ func config(folder string) *torrent.ClientConfig {
 	c.DataDir = folder
 	c.ListenPort = 0
 	c.NoDefaultPortForwarding = true // never open ports on the user's router
+	tune(c)
 	return c
 }
 
@@ -98,7 +99,7 @@ func serve(t *torrent.Torrent) ([]video, http.Handler, net.Listener, error) {
 			reader := file.NewReader()
 			defer reader.Close()
 			reader.SetContext(r.Context())
-			reader.SetReadahead(64 << 20)
+			reader.SetReadahead(readahead)
 			w.Header().Set("Content-Type", "application/octet-stream")
 			http.ServeContent(w, r, "", time.Time{}, reader)
 		})

@@ -48,6 +48,9 @@ object Dlna {
     fun features(live: Boolean) =
         "DLNA.ORG_OP=${if (live) "00" else "01"};DLNA.ORG_CI=${if (live) 1 else 0};DLNA.ORG_FLAGS=01700000000000000000000000000000"
 
+    /** Ties connections to the TV to the Wi-Fi network, for when the phone prefers mobile data or a VPN. */
+    @Volatile var bindSocket: (Socket) -> Unit = {}
+
     // Discovery
 
     /** Takes about 3 seconds. [bind] can tie the socket to the Wi-Fi network before it is used. */
@@ -220,6 +223,7 @@ object Dlna {
         return try {
             withTimeoutOrNull(TIMEOUT.toLong()) {
                 Socket().io { socket ->
+                    bindSocket(socket)
                     socket.connect(InetSocketAddress(url.host, port), TIMEOUT)
                     socket.getOutputStream().write(head.joinToString("\r\n").toByteArray() + content)
                     read(BufferedInputStream(socket.getInputStream()))

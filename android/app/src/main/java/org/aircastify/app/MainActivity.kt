@@ -1,0 +1,62 @@
+package org.aircastify.app
+
+import android.Manifest.permission.POST_NOTIFICATIONS
+import android.content.Intent
+import android.content.pm.PackageManager.PERMISSION_GRANTED
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
+import androidx.core.content.IntentCompat
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
+import org.aircastify.app.ui.AirCastifyScreen
+import org.aircastify.app.ui.open
+
+open class MainActivity : ComponentActivity() {
+    protected open val caster: CasterActions get() = (application as AirCastifyApp).caster
+    private val askToNotify = registerForActivityResult(RequestPermission()) {} // casting carries on either way
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // The screen is always dark and paints its own shade behind the bars
+        enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
+        setContent { AirCastifyScreen(caster, ::askOnce) }
+        if (savedInstanceState == null) {
+            caster.search()
+            // Reopened from the recent apps list, it would add the same file again
+            if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) receive(intent)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receive(intent)
+    }
+
+    private fun receive(intent: Intent) {
+        val link = intent.data
+        if (link?.scheme == "magnet") return caster.addLink(link.toString())
+        val files = when (intent.action) {
+            Intent.ACTION_VIEW -> listOfNotNull(link)
+            Intent.ACTION_SEND -> listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+            Intent.ACTION_SEND_MULTIPLE -> IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+            else -> emptyList()
+        }.filter { it.scheme == "content" } // a file: address could name this app's own files
+        if (files.isNotEmpty()) lifecycleScope.launch { caster.open(this@MainActivity, files) }
+    }
+
+    /** Asks once, when the first cast starts. Before Android 13 there is nothing to ask. */
+    private fun askOnce() {
+        if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(POST_NOTIFICATIONS) == PERMISSION_GRANTED) return
+        val notes = getSharedPreferences("screen", MODE_PRIVATE)
+        if (notes.getBoolean("asked to notify", false)) return
+        notes.edit().putBoolean("asked to notify", true).apply()
+        askToNotify.launch(POST_NOTIFICATIONS)
+    }
+}
