@@ -13,6 +13,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.core.content.IntentCompat
+import androidx.core.content.edit
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import org.aircastify.app.ui.AirCastifyScreen
@@ -56,7 +57,7 @@ open class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(POST_NOTIFICATIONS) == PERMISSION_GRANTED) return
         val notes = getSharedPreferences("screen", MODE_PRIVATE)
         if (notes.getBoolean("asked to notify", false)) return
-        notes.edit().putBoolean("asked to notify", true).apply()
+        notes.edit { putBoolean("asked to notify", true) }
         askToNotify.launch(POST_NOTIFICATIONS)
     }
 }

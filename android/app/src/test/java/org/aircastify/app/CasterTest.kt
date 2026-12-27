@@ -268,8 +268,13 @@ class CasterTest {
         until("still running") { children().none { it.pid() !in before } }
         assertNull(caster.state.value.error)
         assertEquals(emptyList<String>(), tv.actions.toList())
-        // Stopping before anything has begun
-        on { cast(); stop() }
+        // Stopping before anything has begun, or in the moment when ffmpeg starts
+        for (wait in 0..40L) {
+            state("ready") { canCast }
+            on { cast() }
+            delay(wait)
+            on { stop() }
+        }
         until("stuck") { !caster.active.value && !caster.state.value.preparing }
     }
 
@@ -379,7 +384,7 @@ class CasterTest {
             val process = children().first { it.pid() !in before && "script" in it.info().commandLine().orElse("") }
             process.destroyForcibly()
             tv.stop()
-            assertEquals("The torrent stopped. The link or file may be damaged.", state("error") { error != null }.error)
+            assertEquals("The torrent stopped. Try again.", state("error") { error != null }.error)
             on { state.queue.forEach(::remove) }
             until("the download is left") { phone.temporary.list()!!.none { it.startsWith("torrent") } }
         }
@@ -391,6 +396,11 @@ class CasterTest {
             on { addLink("magnet:wait") }
             until("not started") { log.exists() }
             on { cancelTorrents() }
+            for (wait in 0..40L) {
+                on { addLink("magnet:wait") }
+                delay(wait)
+                on { cancelTorrents() }
+            }
             state("cancelled") { openingTorrents == 0 }
             until("still running") { children().none { it.pid() !in before } }
             assertNull(caster.state.value.error)

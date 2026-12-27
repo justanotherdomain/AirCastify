@@ -20,7 +20,7 @@ import org.json.JSONObject
 /** One open torrent. A bundled helper downloads the parts being read and serves them on this phone only. */
 class TorrentSession private constructor(val videos: List<QueueItem>, private val process: Process, private val folder: File) {
     /** Why the helper ended by itself, for example because the phone is full, or null while it runs. */
-    fun failure(): String? = if (process.isAlive) null else "The torrent stopped. ${reason(folder)}"
+    fun failure(): String? = if (process.isAlive) null else "The torrent stopped. ${reason(folder) ?: "Try again."}"
 
     /** Pausing keeps the session but stops using the network. */
     suspend fun pause(paused: Boolean) = withContext(Dispatchers.IO) {
@@ -50,10 +50,11 @@ class TorrentSession private constructor(val videos: List<QueueItem>, private va
                 withContext(Dispatchers.IO) { folder.mkdirs() }
                 val command = listOf(program, source(folder), folder.path)
                 // Its input stays open: the helper exits when that closes, even if the app crashes
-                val running = withContext(NonCancellable + Dispatchers.IO) {
-                    ProcessBuilder(command).redirectError(File(folder, LOG)).apply { environment() += environment }.start()
+                // Kept here and not returned, because a cancelled caller never gets what withContext returns
+                withContext(NonCancellable + Dispatchers.IO) {
+                    process = ProcessBuilder(command).redirectError(File(folder, LOG)).apply { environment() += environment }.start()
                 }
-                process = running
+                val running = process!!
                 val line = coroutineScope {
                     val line = async(Dispatchers.IO) { running.inputStream.bufferedReader().readLine() }
                     try {
@@ -63,7 +64,7 @@ class TorrentSession private constructor(val videos: List<QueueItem>, private va
                         throw error
                     }
                 }
-                val videos = try { JSONArray(line.orEmpty()) } catch (_: JSONException) { throw CastError("Could not open the torrent. ${reason(folder)}") }
+                val videos = try { JSONArray(line.orEmpty()) } catch (_: JSONException) { throw CastError("Could not open the torrent. ${reason(folder) ?: "The link or file may be damaged."}") }
                 return TorrentSession(List(videos.length()) {
                     val video = videos.getJSONObject(it)
                     QueueItem(video.getString("url"), video.getString("name").substringBeforeLast('.'), isTorrent = true)
@@ -76,12 +77,12 @@ class TorrentSession private constructor(val videos: List<QueueItem>, private va
             }
         }
 
-        private fun reason(folder: File): String {
+        private fun reason(folder: File): String? {
             val log = runCatching { File(folder, LOG).readLines() }.getOrDefault(emptyList()).lastOrNull { it.isNotBlank() }.orEmpty()
             return when {
                 "no space left" in log -> "The phone ran out of free space."
                 "no video files" in log -> "It has no video files."
-                else -> "The link or file may be damaged."
+                else -> null
             }
         }
 

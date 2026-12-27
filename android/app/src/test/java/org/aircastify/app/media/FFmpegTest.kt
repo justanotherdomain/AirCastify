@@ -192,6 +192,10 @@ class FFmpegTest {
         job.cancelAndJoin()
         delay(200)
         assertFalse(child.isAlive)
+        // Also in the moment when it starts
+        for (wait in 0..40L) launch { slow.probe("x") }.also { delay(wait) }.cancelAndJoin()
+        delay(200)
+        assertEquals(emptyList<Long>(), ProcessHandle.current().children().map { it.pid() }.filter { it !in before }.toList())
         assertEquals(0, File(folder.root, "slow-logs").list()!!.size)
     }
 }

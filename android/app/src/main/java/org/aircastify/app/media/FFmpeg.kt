@@ -39,22 +39,21 @@ class FFmpeg(private val folder: File, private val program: (String) -> String) 
     private suspend fun run(tool: String, arguments: List<String>): ByteArray {
         folder.mkdirs()
         val log = File.createTempFile(tool, ".log", folder)
+        var process: Process? = null
         try {
-            // Not cancellable, or a tool that was just starting would be left running
-            val process = withContext(NonCancellable + Dispatchers.IO) { start(tool, arguments, log) }
-            return coroutineScope {
-                val output = async(Dispatchers.IO) { process.inputStream.readBytes().also { process.waitFor() } }
-                try {
-                    output.await()
-                } finally {
-                    process.destroyForcibly()
-                }
-            }.also {
-                val text = log.readText()
-                // When reading breaks off, for example with a USB stick, ffmpeg ends as if the video were complete
-                if (process.exitValue() != 0 || CUT_OFF in text) throw Failure(text)
+            // Kept here and not returned, because a cancelled caller never gets what withContext returns
+            withContext(NonCancellable + Dispatchers.IO) { process = start(tool, arguments, log) }
+            val running = process!!
+            val data = coroutineScope {
+                val output = async(Dispatchers.IO) { running.inputStream.readBytes().also { running.waitFor() } }
+                try { output.await() } finally { running.destroyForcibly() }
             }
+            val text = log.readText()
+            // When reading breaks off, for example with a USB stick, ffmpeg ends as if the video were complete
+            if (running.exitValue() != 0 || CUT_OFF in text) throw Failure(text)
+            return data
         } finally {
+            process?.destroyForcibly()
             log.delete()
         }
     }

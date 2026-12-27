@@ -468,7 +468,7 @@ class Caster(private val phone: Phone, private val scope: CoroutineScope, privat
     }
 
     override fun stop() {
-        stopJob = command { Dlna.stop(it) }
+        command { Dlna.stop(it) }?.let { stopJob = it }
         castJob?.cancel()
     }
 
