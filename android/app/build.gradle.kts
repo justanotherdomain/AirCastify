@@ -18,6 +18,7 @@ android {
         versionCode = 100
         versionName = "0.1.0"
         ndk { abiFilters += "arm64-v8a" }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
@@ -83,4 +84,9 @@ dependencies {
     testImplementation(libs.json) // the one in android.jar is an empty shell outside a phone
     testImplementation(libs.robolectric)
     testImplementation(libs.roborazzi)
+
+    // On a device: first make the videos with src/androidTest/samples.sh
+    androidTestImplementation(libs.test.runner)
+    androidTestImplementation(libs.test.junit)
+    androidTestImplementation(libs.uiautomator)
 }

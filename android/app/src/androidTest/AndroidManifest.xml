@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- The tests run in a process of their own, so the app's process lives and dies as it does on a phone -->
+    <instrumentation
+        android:name="androidx.test.runner.AndroidJUnitRunner"
+        android:targetPackage="org.aircastify.app"
+        android:targetProcesses="org.aircastify.app:tests" />
+
+    <!-- Another app with videos in it, which the owner opens or shares with AirCastify -->
+    <application>
+        <provider
+            android:name="org.aircastify.app.device.Files"
+            android:authorities="org.aircastify.app.test.files"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+        <activity
+            android:name="org.aircastify.app.device.Share"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay" />
+    </application>
+</manifest>

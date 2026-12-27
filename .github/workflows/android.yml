@@ -1,0 +1,196 @@
+name: Android
+
+on:
+  push:
+    branches: [main, "claude/**"]
+    paths: ["android/**", "torrent/**", ".github/workflows/android.yml", ".github/device.sh"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  FFMPEG: |
+    android/app/src/main/jniLibs/*/libav*.so
+    android/app/src/main/jniLibs/*/libsw*.so
+    android/app/src/main/jniLibs/*/libff*.so
+    android/app/src/main/assets/licenses/ffmpeg.txt
+  TORRENT: |
+    android/app/src/main/jniLibs/*/libaircastify_torrent.so
+    android/app/src/main/assets/licenses/torrent.txt
+
+jobs:
+  # FFmpeg takes many minutes to build, so it is only built when its scripts change
+  ffmpeg:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        abi: [arm64-v8a, x86_64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: ${{ env.FFMPEG }}
+          key: ffmpeg-${{ matrix.abi }}-${{ hashFiles('android/ffmpeg.sh', 'android/ndk.sh') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy nasm
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$(sed -n 's/^ndk_version=\([0-9.]*\).*/\1/p' android/ndk.sh)" < <(yes) > /dev/null
+          ANDROID_NDK_HOME= android/ffmpeg.sh ${{ matrix.abi }}
+
+  torrent:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the Mac and the Android variant
+        run: |
+          export GOTOOLCHAIN=go$(sed -n 's/^version=//p' android/torrent.sh) CGO_ENABLED=0
+          cd torrent
+          go vet ./...
+          go test -v -timeout 90s ./...
+          go test -v -timeout 90s -tags "mobile,$(sed -n 's/^tags=//p' ../android/torrent.sh)" ./...
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: ${{ env.TORRENT }}
+          key: torrent-${{ hashFiles('android/torrent.sh', 'android/ndk.sh', 'torrent/**') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$(sed -n 's/^ndk_version=\([0-9.]*\).*/\1/p' android/ndk.sh)" < <(yes) > /dev/null
+          ANDROID_NDK_HOME= android/torrent.sh
+
+  app:
+    needs: [ffmpeg, torrent]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.FFMPEG }}
+          key: ffmpeg-arm64-v8a-${{ hashFiles('android/ffmpeg.sh', 'android/ndk.sh') }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.FFMPEG }}
+          key: ffmpeg-x86_64-${{ hashFiles('android/ffmpeg.sh', 'android/ndk.sh') }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.TORRENT }}
+          key: torrent-${{ hashFiles('android/torrent.sh', 'android/ndk.sh', 'torrent/**') }}
+          fail-on-cache-miss: true
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+            ~/.m2/repository
+          key: gradle-${{ hashFiles('android/gradle/**', 'android/**/*.kts') }}
+          restore-keys: gradle-
+      - name: Set up
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy ffmpeg
+          sudo ln -sf /usr/bin/ffmpeg /usr/bin/ffprobe /usr/local/bin/ # where the unit tests look
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" "build-tools;37.0.0" < <(yes) > /dev/null
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          android/app/src/androidTest/samples.sh
+      # The packages come first, so that a failing unit test doesn't stop the tests on Android
+      - name: Build
+        working-directory: android
+        run: ./gradlew --console=plain :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease
+      - name: Collect the packages
+        run: |
+          mkdir -p packages/devices
+          cp android/app/build/outputs/apk/release/app-release-unsigned.apk packages/aircastify-release-unsigned.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk packages/aircastify-debug.apk
+          cp android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk packages/devices/tests.apk
+          # The shrunk release code with the emulator's programs, under a throwaway key
+          mkdir release && cd release
+          cp ../packages/aircastify-release-unsigned.apk in.apk
+          unzip -q ../packages/aircastify-debug.apk 'lib/x86_64/*'
+          zip -qd in.apk 'lib/*'
+          zip -qr in.apk lib
+          "$ANDROID_HOME/build-tools/37.0.0/zipalign" -P 16 4 in.apk ../packages/devices/release.apk
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" sign --ks ~/.android/debug.keystore --ks-pass pass:android ../packages/devices/release.apk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apks
+          path: packages/*.apk
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: device-tests
+          path: packages/devices/*.apk
+          retention-days: 3
+      - name: Unit tests and lint
+        working-directory: android
+        run: ./gradlew --console=plain --continue :app:testDebugUnitTest :app:lintDebug
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: unit-tests-and-lint
+          path: |
+            android/app/build/reports
+            android/app/build/test-results
+            android/app/build/shots
+          retention-days: 14
+
+  device:
+    name: Android API ${{ matrix.api }}
+    needs: app
+    # Also when only the unit tests or lint failed. Without packages the download below fails.
+    if: ${{ !cancelled() && needs.app.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api: 30 # Android 11, the oldest phone the app is meant for
+            image: system-images;android-30;google_apis;x86_64
+          - api: 36 # Android 16, with the 16 KB pages of newer phones
+            image: system-images;android-36;google_apis_ps16k;x86_64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apks
+          path: packages
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: device-tests
+          path: packages/devices
+      - name: Start the emulator
+        run: .github/device.sh start "${{ matrix.image }}"
+      - name: Test the app
+        run: .github/device.sh test
+      - name: Try the release build
+        if: ${{ !cancelled() }}
+        run: .github/device.sh release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: android-api-${{ matrix.api }}
+          path: out
+          retention-days: 14

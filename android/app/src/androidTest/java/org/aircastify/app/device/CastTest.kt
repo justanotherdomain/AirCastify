@@ -1,0 +1,253 @@
+package org.aircastify.app.device
+
+import android.graphics.Color
+import android.view.KeyEvent
+import java.io.File
+import org.aircastify.app.device.Phone.device
+import org.aircastify.app.device.Phone.find
+import org.aircastify.app.device.Phone.see
+import org.aircastify.app.device.Phone.shell
+import org.aircastify.app.device.Phone.shot
+import org.aircastify.app.device.Phone.tap
+import org.aircastify.app.device.Phone.until
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.RuleChain
+import org.junit.rules.TemporaryFolder
+
+/** The installed app from its screen to the TV and back. */
+class CastTest {
+    private val folder = TemporaryFolder(Phone.context.cacheDir)
+    @get:Rule val rules: RuleChain = RuleChain.outerRule(folder).around(Phone.Evidence())
+    private lateinit var tv: FakeTv
+
+    @Before fun open() {
+        Phone.restart()
+        tv = FakeTv(folder.root, Phone.address())
+    }
+
+    @After fun close() = tv.close()
+
+    private val now get() = tv.showings.last()
+
+    private fun untilOnTv(count: Int = 1, seconds: Int = 60) =
+        until("the TV does not play", seconds, { "${tv.state} ${tv.actions}" }) { tv.showings.size == count && tv.state == "PLAYING" }
+
+    /** What must be true once nothing is cast any more. */
+    private fun nothingLeft() {
+        until("the TV was not stopped", detail = { tv.actions }) { tv.state == "STOPPED" }
+        until("the service is still in the foreground") { !Phone.inForeground }
+        until("the notification is still there", detail = { Phone.notice }) { Phone.notification == null }
+        until("the phone is kept awake") { !Phone.staysAwake }
+        until("programs are left running", detail = { Phone.helpers }) { Phone.helpers.isEmpty() }
+        until("files are left", detail = { Phone.leftovers }) { Phone.leftovers.isEmpty() }
+    }
+
+    @Test fun picksTracksCastsAndSteers() {
+        Phone.launch()
+        see("Play any video")
+        shot("1-welcome")
+        Phone.open("Sample.mkv")
+        see("Ready")
+        see(tv.name)
+        assertTrue("the TV was found by its own search", tv.searches > 0)
+        see("English · No subtitles") // the phone's own language, though German comes first
+
+        // A still from the video: its bars are pure green and magenta, which the app never uses
+        until("no still from the video") {
+            val screen = Phone.picture()
+            val colours = (0 until 4000).map { screen.getPixel((it % 100) * screen.width / 100, screen.height / 20 + (it / 100) * screen.height / 400) }
+            fun count(test: (Int, Int, Int) -> Boolean) = colours.count { test(Color.red(it), Color.green(it), Color.blue(it)) }
+            count { r, g, b -> g > 150 && r < 90 && b < 90 } > 100 && count { r, g, b -> r > 150 && b > 150 && g < 90 } > 100
+        }
+        shot("2-ready")
+
+        tap("Sound and subtitles")
+        tap("English · AC3")
+        tap("German · AAC")
+        until("the menu did not close") { find("English · AC3") == null }
+        tap("Off")
+        tap("English · SUBRIP")
+        until("the menu did not close") { find("German · SUBRIP") == null }
+        shot("3-sound")
+        device.pressBack()
+        see("German · English subtitles")
+
+        Phone.play()
+        untilOnTv()
+        see("Playing on ${tv.name}")
+        assertEquals("only the chosen tracks", listOf("video h264", "audio aac ger", "subtitle subrip eng"), now.kinds())
+        assertEquals(150.0, now.length, 1.0)
+        assertFalse(now.live)
+        Phone.assertHas(now.metadata, "Sample")
+        Phone.assertHas(now.subtitles!!, "Line 3")
+        shot("4-casting")
+
+        until("the service is not in the foreground") { Phone.inForeground }
+        assertEquals("Sample: Playing on ${tv.name}", Phone.notice)
+        Phone.assertHas(Phone.session, "active=true")
+        assertTrue("the phone may fall asleep", Phone.staysAwake)
+
+        Phone.slide("Position", .5)
+        until("no jump", detail = { tv.actions }) { tv.actions.any { it.startsWith("Seek 00:01:1") } }
+        assertTrue(tv.position >= 70)
+
+        tap("Pause")
+        until("no pause", detail = { tv.actions }) { tv.state == "PAUSED_PLAYBACK" }
+        see("Paused")
+        tap("Play on TV")
+        until("it does not go on", detail = { tv.actions }) { tv.state == "PLAYING" }
+        see("Playing on")
+
+        Phone.slide("TV volume", .7)
+        until("the volume is ${tv.volume}") { tv.volume in 66..74 }
+        val volume = tv.volume
+        Thread.sleep(6000) // the app has read it back
+        device.pressKeyCode(KeyEvent.KEYCODE_VOLUME_UP)
+        until("the volume keys do nothing: ${tv.volume}") { tv.volume > volume }
+        until("the volume panel stays", 30) { find("TV volume") != null }
+
+        device.openNotification()
+        see("Sample")
+        Thread.sleep(2000)
+        shot("5-notification")
+        tap("Pause")
+        until("the notification's button does nothing", detail = { tv.actions }) { tv.state == "PAUSED_PLAYBACK" }
+        device.pressBack()
+
+        tap("Stop")
+        nothingLeft()
+        see("Ready")
+        assertNull(find("Something went wrong"))
+        assertEquals("one copy was enough", 1, tv.showings.size)
+    }
+
+    @Test fun goesOnWithTheAppClosedAndTheScreenOff() {
+        Phone.open("Sample.mkv")
+        see(tv.name)
+        Phone.play()
+        untilOnTv()
+        val app = Phone.app
+        Phone.swipeAway()
+        device.sleep()
+        until("the screen is still on") { !device.isScreenOn }
+        val from = System.currentTimeMillis()
+        Thread.sleep(45_000)
+
+        assertEquals("the app was started again", app, Phone.app)
+        assertTrue(Phone.inForeground)
+        assertTrue(Phone.staysAwake)
+        assertEquals("PLAYING", tv.state)
+        val questions = listOf(from) + tv.questions.filter { it > from } + System.currentTimeMillis()
+        assertTrue("the app paused: $questions", questions.zipWithNext { a, b -> b - a }.max() < 6000)
+        // Android ends processes with a higher number than this when memory runs low. 200 is for what the owner notices.
+        val importance = File("/proc/$app/oom_score_adj").readText().trim().toInt()
+        assertTrue("importance is $importance", importance <= 200)
+        val (status, bytes) = tv.fetch(now, "1000000-1999999")
+        assertEquals(206, status)
+        assertTrue(bytes.contentEquals(now.file.readBytes().copyOfRange(1_000_000, 2_000_000)))
+
+        device.wakeUp()
+        Thread.sleep(3000)
+        shot("6-lock-screen")
+        shell("cmd media_session dispatch pause")
+        until("the lock screen's pause does nothing", detail = { tv.actions }) { tv.state == "PAUSED_PLAYBACK" }
+        shell("cmd media_session dispatch stop")
+        nothingLeft()
+        until("the service was not ended") { !Phone.serviceExists }
+        Phone.wake()
+        Phone.launch()
+        see("Play any video") // the queue went with the app
+    }
+
+    @Test fun playsTheNextVideoWithTheScreenOff() {
+        tv.speed = 15.0
+        Phone.open("Second.mkv", "Sample.mkv")
+        see(tv.name)
+        see("Ready")
+        see("Sample")
+        Phone.play()
+        untilOnTv()
+        device.sleep()
+        untilOnTv(2)
+        assertEquals(listOf(40.0, 150.0), tv.showings.map { Math.round(it.length).toDouble() })
+        assertEquals(listOf("video h264", "audio ac3 eng"), now.kinds())
+        assertTrue(Phone.inForeground)
+        nothingLeft()
+        assertFalse("it ran to its end, so nothing had to stop it", "Stop" in tv.actions)
+        Phone.wake()
+        see("Ready")
+        shot("7-queue")
+    }
+
+    /** The torrent's only source, as slow as a real one can be. */
+    private fun source(): Web {
+        val file = Phone.assets.open("Shared.mkv").use { it.readBytes() }
+        return Web(java.net.InetAddress.getByName("127.0.0.1"), 18080) { request ->
+            val range = Regex("bytes=(\\d+)-(\\d+)").find(request.headers["range"].orEmpty())?.groupValues
+            when {
+                request.path != "/Shared.mkv" -> Triple(404, "", ByteArray(0))
+                range == null -> Triple(200, "", file)
+                else -> Triple(206, "Content-Range: bytes ${range[1]}-${range[2]}/${file.size}\r\n", file.copyOfRange(range[1].toInt(), range[2].toInt() + 1))
+            }
+        }
+    }
+
+    @Test fun castsATorrentWhileItDownloads() = source().use {
+        Phone.open("Shared.torrent")
+        see("Ready", 60)
+        see(tv.name)
+        assertEquals(listOf("aircastify_torrent"), Phone.helpers)
+        tv.pace = 150_000
+        Phone.play()
+        untilOnTv()
+        see("downloaded")
+        shot("8-torrent")
+        assertTrue(now.live)
+        device.sleep()
+        Thread.sleep(15_000)
+        val before = now.received
+        assertEquals("both programs run with the screen off", setOf("ffmpeg", "aircastify_torrent"), Phone.helpers.toSet())
+        Thread.sleep(5_000)
+        assertTrue("the stream stopped", now.received > before)
+        tv.pace = Long.MAX_VALUE
+        until("the stream never ended", 60) { now.complete }
+        assertEquals(listOf("video h264", "audio ac3 eng"), now.kinds())
+        assertEquals(60.0, now.length, 1.0)
+
+        // A live stream starts anew where the owner jumps to
+        Phone.wake()
+        Phone.slide("Position", .5)
+        untilOnTv(2)
+        until("the stream never ended", 60) { now.complete }
+        assertEquals(30.0, now.length, 4.0)
+        tap("Stop")
+        until("the TV was not stopped") { tv.state == "STOPPED" }
+        see("Ready")
+        tap("Remove Shared")
+        nothingLeft()
+    }
+
+    @Test fun leavesNothingRunningWhenAndroidEndsIt() = source().use {
+        Phone.open("Shared.torrent")
+        see("Ready", 60)
+        see(tv.name)
+        tv.pace = 100_000
+        Phone.play()
+        untilOnTv()
+        assertEquals(setOf("ffmpeg", "aircastify_torrent"), Phone.helpers.toSet())
+        device.pressHome()
+        Phone.kill()
+        until("programs are left running", detail = { Phone.helpers }) { Phone.helpers.isEmpty() }
+        Phone.launch()
+        see("Play any video")
+        until("files are left", detail = { Phone.leftovers }) { Phone.leftovers.isEmpty() }
+        until("the notification is still there") { Phone.notification == null }
+    }
+}
