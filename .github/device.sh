@@ -5,6 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p out/screens
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+export ANDROID_AVD_HOME="$HOME/avd" # avdmanager and the emulator look in different places without it
 app=org.aircastify.app
 
 # The app and its programs must not have crashed, even when no test noticed
@@ -15,6 +16,7 @@ start)
   echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
   sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
   sdkmanager emulator platform-tools "$2" < <(yes) > /dev/null
+  mkdir -p "$ANDROID_AVD_HOME"
   echo no | avdmanager create avd --force -n phone -k "$2" -d pixel_5
   nohup emulator -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -gpu swiftshader_indirect \
     -camera-back none -cores 4 -memory 4096 -partition-size 4096 > out/emulator.txt 2>&1 &
