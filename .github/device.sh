@@ -1,5 +1,5 @@
 #!/bin/bash
-# Used by the Android workflow. Usage: device.sh start <system image> | test | release
+# Used by the Android workflow. Usage: device.sh start <system image> | test | release | phone
 # Screenshots, logs and results go to out/.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -10,6 +10,10 @@ app=org.aircastify.app
 
 # The app and its programs must not have crashed, even when no test noticed
 no_crash() { ! grep -aE 'Process: org\.aircastify|>>> .*org\.aircastify.* <<<|CANNOT LINK EXECUTABLE|ANR in org\.aircastify' "$1"; }
+
+look() { timeout 30 adb exec-out uiautomator dump /dev/tty 2> /dev/null | sed 's/>/>\n/g' > out/screen.xml || true; }
+see() { for _ in $(seq 15); do look; grep -aq "$1" out/screen.xml && return; sleep 1; done; echo "Not on the screen: $1"; cat out/screen.xml; return 1; }
+shot() { timeout 30 adb exec-out screencap -p > "out/screens/$1.png"; }
 
 case $1 in
 start)
@@ -65,9 +69,6 @@ release)
   adb shell "chmod 755 $tv/programs/*; chmod 444 $tv/*.apk"
   adb shell "CLASSPATH=$tv/tests.apk:$tv/app.apk exec app_process / org.aircastify.app.device.StandaloneTv $tv/programs $tv/videos" > out/release-tv.txt 2>&1 &
   happens() { for _ in $(seq "${2:-30}"); do grep -aqE "$1" out/release-tv.txt && return; sleep 1; done; echo "The TV never said: $1"; cat out/release-tv.txt; return 1; }
-  look() { timeout 30 adb exec-out uiautomator dump /dev/tty 2> /dev/null | sed 's/>/>\n/g' > out/screen.xml || true; }
-  see() { for _ in $(seq 15); do look; grep -aq "$1" out/screen.xml && return; sleep 1; done; echo "Not on the screen: $1"; cat out/screen.xml; return 1; }
-  shot() { timeout 30 adb exec-out screencap -p > "out/screens/$1.png"; }
   trap 'shot release-end; timeout 30 adb shell dumpsys deviceidle unforce > /dev/null; kill $(jobs -p)' EXIT
   happens 'TV at'
 
@@ -101,5 +102,17 @@ release)
   ! adb shell dumpsys activity services $app/.CastService | grep -a 'isForeground=true' || exit 1
   adb shell pidof $app
   no_crash out/logcat-release.txt
+  ;;
+phone)
+  adb logcat -c
+  timeout 60 adb uninstall $app || true
+  timeout 180 adb install packages/devices/phone.apk
+  timeout 30 adb shell am start -n $app.test/$app.device.Share --es names Sample.mkv
+  see 'English · No subtitles' || { adb logcat -d > out/logcat-phone.txt; shot phone; exit 1; }
+  sleep 3
+  shot phone
+  adb logcat -d > out/logcat-phone.txt
+  adb shell dumpsys package $app | grep -a primaryCpuAbi
+  no_crash out/logcat-phone.txt
   ;;
 esac

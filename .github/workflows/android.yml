@@ -134,6 +134,7 @@ jobs:
           "$ANDROID_HOME/build-tools/37.0.0/zipalign" -P 16 4 in.apk ../packages/devices/release.apk
           "$JAVA_HOME/bin/keytool" -genkeypair -keystore key -storepass throwaway -alias key -keyalg RSA -dname CN=Test
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" sign --ks key --ks-pass pass:throwaway ../packages/devices/release.apk
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" sign --ks key --ks-pass pass:throwaway --out ../packages/devices/phone.apk ../packages/aircastify-release-unsigned.apk
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: apks
@@ -196,6 +197,12 @@ jobs:
         timeout-minutes: 10
         if: ${{ !cancelled() && steps.emulator.outcome == 'success' }}
         run: .github/device.sh release
+      # What the owner installs, unchanged. The Android 11 emulator translates code for phones, but may not run programs that way.
+      - name: Try the phones' own package
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && matrix.api == 30 }}
+        continue-on-error: true
+        timeout-minutes: 5
+        run: .github/device.sh phone
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
