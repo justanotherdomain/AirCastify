@@ -10,6 +10,7 @@ import android.os.Process
 import android.util.Log
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.Configurator
 import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
@@ -87,6 +88,9 @@ object Phone {
         until("the emulator has no Wi-Fi", 60) { find() != null }
         return find()!!
     }
+
+    /** The one in the notification. The app's own is called "Next video". */
+    val nextButton: BySelector = By.desc(Pattern.compile("Next( track)?"))
 
     // Screen
 
@@ -181,7 +185,7 @@ object Phone {
                 address()
                 val before = wifi
                 try { test.evaluate() } catch (error: Throwable) {
-                    if (wifi == before) throw error
+                    if (wifi == before || description.methodName == "waitsForWifi") throw error
                     Log.w("Failed", "${description.methodName} again, because the emulator's Wi-Fi went away: $before to $wifi", error)
                     address()
                     test.evaluate()

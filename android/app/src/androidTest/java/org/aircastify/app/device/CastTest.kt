@@ -112,6 +112,7 @@ class CastTest {
         see("Sample")
         Thread.sleep(2000)
         shot("5-notification")
+        assertFalse("offers a next video that isn't there", device.hasObject(Phone.nextButton))
         tap("Pause")
         until("the notification's button does nothing", detail = { tv.actions }) { tv.state == "PAUSED_PLAYBACK" }
         device.pressBack()
@@ -197,6 +198,60 @@ class CastTest {
         Thread.sleep(10_000)
         assertEquals("PLAYING", tv.state)
         Phone.wake()
+        tap("Stop")
+        nothingLeft()
+    }
+
+    @Test fun skipsToTheNextVideoFromTheNotification() {
+        Phone.open("Second.mkv", "Sample.mkv")
+        see(tv.name)
+        see("Ready")
+        Phone.play()
+        untilOnTv()
+        device.openNotification()
+        until("there is no Next") { device.hasObject(Phone.nextButton) }
+        Thread.sleep(2000)
+        shot("12-next")
+        device.findObject(Phone.nextButton).click()
+        untilOnTv(2)
+        until("the notification is wrong", detail = { Phone.notice }) { Phone.notice == "Sample: Playing on ${tv.name}" }
+        until("Next is still offered") { !device.hasObject(Phone.nextButton) }
+        device.pressBack()
+        tap("Stop")
+        nothingLeft()
+    }
+
+    @Test fun waitsForWifi() {
+        Phone.launch()
+        see(tv.name)
+        try {
+            Phone.shell("svc wifi disable")
+            see("Waiting for Wi-Fi.", 30)
+            shot("10-no-wifi")
+            // The phone is on mobile data now, which a torrent could use up
+            openTorrent()
+            see("Torrents only download on Wi-Fi.")
+            assertEquals(emptyList<String>(), Phone.helpers)
+            Phone.tapExactly("OK")
+        } finally {
+            Phone.shell("svc wifi enable")
+        }
+        until("the app still waits for Wi-Fi", 60) { find("Waiting for Wi-Fi.") == null }
+        // The TV is on the same phone, so it was away too and has a new address
+        tv.close()
+        tv = FakeTv(folder.root, Phone.address(), Phone.programs)
+        tap(tv.name)
+        tap("Search again")
+        until("the app does not search again") { tv.searches > 0 && find("Looking for TVs") == null }
+        device.pressBack()
+        Phone.open("Second.mkv")
+        see("Ready")
+        Phone.tapExactly("Add")
+        see("Paste torrent link…")
+        shot("11-add")
+        device.pressBack()
+        Phone.play()
+        untilOnTv()
         tap("Stop")
         nothingLeft()
     }
