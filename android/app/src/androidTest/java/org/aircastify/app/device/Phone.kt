@@ -2,7 +2,7 @@ package org.aircastify.app.device
 
 import android.app.NotificationManager
 import android.content.Context
-import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
@@ -20,8 +20,10 @@ import java.net.Inet4Address
 import java.net.InetAddress
 import java.util.regex.Pattern
 import org.junit.Assert.assertTrue
+import org.junit.rules.TestRule
 import org.junit.rules.TestWatcher
 import org.junit.runner.Description
+import org.junit.runners.model.Statement
 
 /**
  * The emulator, with the real app on it. The tests only touch the app's screen, notification and buttons, and share
@@ -46,14 +48,10 @@ object Phone {
 
     // Programs and processes
 
-    private val programs = File(context.applicationInfo.nativeLibraryDir)
+    val programs = File(context.applicationInfo.nativeLibraryDir)
 
-    /** Runs a bundled program as the app does, and gives its exit code and everything it wrote. */
-    fun run(name: String, vararg arguments: String): Pair<Int, String> {
-        val process = ProcessBuilder(File(programs, "lib$name.so").path, *arguments).redirectInput(File("/dev/null")).redirectErrorStream(true).start()
-        val output = process.inputStream.use { it.reader().readText() }
-        return process.waitFor() to output
-    }
+    /** Runs a bundled program as the app does. */
+    fun run(name: String, vararg arguments: String) = run(programs, name, *arguments)
 
     private fun processes() = File("/proc").listFiles().orEmpty().mapNotNull { folder ->
         val id = folder.name.toIntOrNull() ?: return@mapNotNull null
@@ -78,12 +76,13 @@ object Phone {
     val notification get() = context.getSystemService(NotificationManager::class.java).activeNotifications.firstOrNull()?.notification
     val notice get() = notification?.extras?.run { "${getCharSequence("android.title")}: ${getCharSequence("android.text")}" }
 
+    private val networks = context.getSystemService(ConnectivityManager::class.java)
+    @Suppress("DEPRECATION")
+    val wifi get() = networks.allNetworks.filter { networks.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true }
+
     /** Where this phone is on the Wi-Fi network. */
     fun address(): InetAddress {
-        val networks = context.getSystemService(ConnectivityManager::class.java)
-        fun find() = @Suppress("DEPRECATION") networks.allNetworks
-            .filter { networks.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true }
-            .firstNotNullOfOrNull { wifi -> networks.getLinkProperties(wifi)?.linkAddresses?.map { it.address }?.firstOrNull { it is Inet4Address } }
+        fun find() = wifi.firstNotNullOfOrNull { wifi -> networks.getLinkProperties(wifi)?.linkAddresses?.map { it.address }?.firstOrNull { it is Inet4Address } }
         until("the emulator has no Wi-Fi", 60) { find() != null }
         return find()!!
     }
@@ -112,17 +111,30 @@ object Phone {
     /** Taps a slider at a part of its width, from 0 to 1. */
     fun slide(name: String, part: Double) = see(name).visibleBounds.let { device.click(it.left + (it.width() * part).toInt(), it.centerY()) }.let {}
 
-    fun picture(): Bitmap = instrumentation.uiAutomation.takeScreenshot()
-
     /** Opens or shares samples from another app. */
-    fun open(vararg names: String) { shell("am start -W -n $APP.test/$APP.device.Share --es names ${names.joinToString(",")}") }
-    fun launch() { shell("am start -W -n $APP/.MainActivity -a android.intent.action.MAIN -c android.intent.category.LAUNCHER") }
+    fun open(vararg names: String) { shell("am start -n $APP.test/$APP.device.Share --es names ${names.joinToString(",")}") }
+    fun launch() { shell("am start -n $APP/.MainActivity -a android.intent.action.MAIN -c android.intent.category.LAUNCHER") }
 
-    /** Presses play. The first time, Android 13 and later ask about notifications. */
-    fun play() {
+    private val mayNotify get() = Build.VERSION.SDK_INT < 33 || context.checkSelfPermission("android.permission.POST_NOTIFICATIONS") == 0
+    private val permission = "com.android.permissioncontroller:id/permission"
+
+    /** Presses play. The first time, Android 13 and later ask about notifications, and the owner agrees or not. */
+    fun play(agree: Boolean = true) {
+        val asks = !mayNotify
         tap("Play on TV")
-        if (Build.VERSION.SDK_INT >= 33) until("the app does not ask about notifications", 10) { find("Allow") != null || context.checkSelfPermission("android.permission.POST_NOTIFICATIONS") == 0 }
-        if (Build.VERSION.SDK_INT >= 33) find("Allow")?.click()
+        if (!asks) return
+        val answer = By.res("${permission}_${if (agree) "allow" else "deny"}_button")
+        until("the app does not ask about notifications") { device.hasObject(answer) }
+        device.findObject(answer).click()
+        until("the question is still there") { !device.hasObject(answer) }
+    }
+
+    /** A still from a sample is on the screen: its bars are pure green and magenta, which the app never uses. */
+    fun untilStill() = until("there is no still from the video") {
+        val screen = instrumentation.uiAutomation.takeScreenshot()
+        val colours = (0 until 4000).map { screen.getPixel((it % 100) * screen.width / 100, screen.height / 20 + (it / 100) * screen.height / 400) }
+        fun count(test: (Int, Int, Int) -> Boolean) = colours.count { test(Color.red(it), Color.green(it), Color.blue(it)) }
+        count { r, g, b -> g > 150 && r < 90 && b < 90 } > 100 && count { r, g, b -> r > 150 && b > 150 && g < 90 } > 100
     }
 
     /** Takes the app out of the recent apps, as swiping it away does. */
@@ -151,6 +163,25 @@ object Phone {
     fun kill() {
         app?.let(Process::killProcess)
         until("the app is still running") { app == null }
+    }
+
+    /**
+     * The emulator sometimes drops its Wi-Fi and joins it again, which takes the TV on this same phone with it.
+     * Only when that happened does a test get a second chance.
+     */
+    class SteadyWifi : TestRule {
+        override fun apply(test: Statement, description: Description) = object : Statement() {
+            override fun evaluate() {
+                address()
+                val before = wifi
+                try { test.evaluate() } catch (error: Throwable) {
+                    if (wifi == before) throw error
+                    Log.w("Failed", "${description.methodName} again, because the emulator's Wi-Fi went away: $before to $wifi", error)
+                    address()
+                    test.evaluate()
+                }
+            }
+        }
     }
 
     /** Keeps what was on the screen when a test failed. */

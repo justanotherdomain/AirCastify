@@ -1,6 +1,5 @@
 package org.aircastify.app.device
 
-import android.graphics.Color
 import android.view.KeyEvent
 import java.io.File
 import org.aircastify.app.device.Phone.device
@@ -24,12 +23,12 @@ import org.junit.rules.TemporaryFolder
 /** The installed app from its screen to the TV and back. */
 class CastTest {
     private val folder = TemporaryFolder(Phone.context.cacheDir)
-    @get:Rule val rules: RuleChain = RuleChain.outerRule(folder).around(Phone.Evidence())
+    @get:Rule val rules: RuleChain = RuleChain.outerRule(Phone.SteadyWifi()).around(folder).around(Phone.Evidence())
     private lateinit var tv: FakeTv
 
     @Before fun open() {
         Phone.restart()
-        tv = FakeTv(folder.root, Phone.address())
+        tv = FakeTv(folder.root, Phone.address(), Phone.programs)
     }
 
     @After fun close() = tv.close()
@@ -59,13 +58,7 @@ class CastTest {
         assertTrue("the TV was found by its own search", tv.searches > 0)
         see("English · No subtitles") // the phone's own language, though German comes first
 
-        // A still from the video: its bars are pure green and magenta, which the app never uses
-        until("no still from the video") {
-            val screen = Phone.picture()
-            val colours = (0 until 4000).map { screen.getPixel((it % 100) * screen.width / 100, screen.height / 20 + (it / 100) * screen.height / 400) }
-            fun count(test: (Int, Int, Int) -> Boolean) = colours.count { test(Color.red(it), Color.green(it), Color.blue(it)) }
-            count { r, g, b -> g > 150 && r < 90 && b < 90 } > 100 && count { r, g, b -> r > 150 && b > 150 && g < 90 } > 100
-        }
+        Phone.untilStill()
         shot("2-ready")
 
         tap("Sound and subtitles")
@@ -183,7 +176,25 @@ class CastTest {
         assertFalse("it ran to its end, so nothing had to stop it", "Stop" in tv.actions)
         Phone.wake()
         see("Ready")
+        Phone.untilStill()
         shot("7-queue")
+    }
+
+    /** Runs first on a freshly installed app, because Android only asks once. Before Android 13 it asks nothing. */
+    @Test fun castsWithoutPermissionToNotify() {
+        Phone.open("Second.mkv")
+        see(tv.name)
+        Phone.play(agree = false)
+        untilOnTv()
+        see("Playing on ${tv.name}")
+        assertTrue(Phone.inForeground)
+        shot("0-not-allowed")
+        device.sleep()
+        Thread.sleep(10_000)
+        assertEquals("PLAYING", tv.state)
+        Phone.wake()
+        tap("Stop")
+        nothingLeft()
     }
 
     /** The torrent's only source, as slow as a real one can be. */

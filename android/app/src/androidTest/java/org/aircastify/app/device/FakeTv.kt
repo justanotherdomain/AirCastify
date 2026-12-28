@@ -15,11 +15,20 @@ import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.concurrent.thread
 import org.json.JSONObject
 
+/** Runs a bundled program, and gives its exit code and everything it wrote. */
+fun run(programs: File, name: String, vararg arguments: String): Pair<Int, String> {
+    val process = ProcessBuilder(File(programs, "lib$name.so").path, *arguments).redirectInput(File("/dev/null")).redirectErrorStream(true).start()
+    val output = process.inputStream.use { it.reader().readText() }
+    return process.waitFor() to output
+}
+
 /**
  * A DLNA TV at this phone's own Wi-Fi address. It answers the search for TVs, downloads what it is told to play
- * and plays it [speed] times too fast. It stops at the end, like a real one.
+ * and plays it [speed] times too fast. It stops at the end, like a real one. It looks into videos with the app's [programs].
  */
-class FakeTv(private val folder: File, address: InetAddress, val name: String = "Living Room TV", @Volatile var speed: Double = 1.0) : Closeable {
+class FakeTv(private val folder: File, address: InetAddress, private val programs: File, @Volatile var speed: Double = 1.0) : Closeable {
+    val name = "Living Room TV"
+
     /** One video the TV was given. [file] is what it downloaded. */
     class Showing(val url: String, val metadata: String, val file: File) {
         val live = "DLNA.ORG_OP=00" in metadata
@@ -40,6 +49,7 @@ class FakeTv(private val folder: File, address: InetAddress, val name: String = 
     /** When the app asked how far the TV is, in milliseconds. */
     val questions = CopyOnWriteArrayList<Long>()
     @Volatile var searches = 0
+    @Volatile private var closed = false
     private var mode = "NO_MEDIA_PRESENT"
     private var place = 0.0
     private var since = 0L
@@ -94,7 +104,7 @@ class FakeTv(private val folder: File, address: InetAddress, val name: String = 
                 "Play" -> if (state == "PAUSED_PLAYBACK") move("PLAYING") else {
                     move("TRANSITIONING")
                     val showing = showings.last()
-                    thread(isDaemon = true) { try { download(showing) } catch (error: IOException) { broken(showing, error) } }
+                    thread(isDaemon = true) { try { download(showing) } catch (error: Exception) { broken(showing, error) } }
                 }
                 "Pause" -> move("PAUSED_PLAYBACK")
                 "Stop" -> move("STOPPED")
@@ -136,7 +146,7 @@ class FakeTv(private val folder: File, address: InetAddress, val name: String = 
         showing.file.outputStream().use { output ->
             fun take(range: String?) = connect(showing.url, range = range).inputStream.use { input ->
                 val buffer = ByteArray(16_384)
-                while (showings.last() === showing) {
+                while (wanted(showing)) {
                     val count = input.read(buffer)
                     if (count < 0) break
                     output.write(buffer, 0, count)
@@ -154,24 +164,30 @@ class FakeTv(private val folder: File, address: InetAddress, val name: String = 
                 take("$half-")
             }
         }
-        val result = JSONObject(Phone.run("ffprobe", "-v", "error", "-of", "json", "-show_streams", "-show_format", showing.file.path).second)
+        if (!wanted(showing)) return
+        val result = JSONObject(run(programs, "ffprobe", "-v", "error", "-of", "json", "-show_streams", "-show_format", showing.file.path).second)
         showing.streams = result.getJSONArray("streams").let { list -> List(list.length()) { list.getJSONObject(it) } }
         // A stream made on the fly does not say how long it is
         showing.length = result.getJSONObject("format").optString("duration").toDoubleOrNull()
-            ?: Regex("out_time_us=(\\d+)").findAll(Phone.run("ffmpeg", "-v", "error", "-progress", "-", "-i", showing.file.path, "-map", "0:v", "-c", "copy", "-f", "matroska", "/dev/null", "-y").second).last().groupValues[1].toDouble() / 1e6
+            ?: Regex("out_time_us=(\\d+)").findAll(run(programs, "ffmpeg", "-v", "error", "-progress", "-", "-i", showing.file.path, "-map", "0:v", "-c", "copy", "-f", "matroska", "/dev/null", "-y").second).last().groupValues[1].toDouble() / 1e6
         begin(showing)
     }
+
+    /** Not once the test is over or another video was sent. */
+    private fun wanted(showing: Showing) = !closed && showings.last() === showing
 
     @Synchronized private fun begin(showing: Showing) {
         if (showings.last() === showing && state == "TRANSITIONING") move("PLAYING")
     }
 
-    @Synchronized private fun broken(showing: Showing, error: IOException) {
+    @Synchronized private fun broken(showing: Showing, error: Exception) {
+        if (!wanted(showing)) return
         android.util.Log.w("FakeTv", "the download broke off", error)
         if (showings.last() === showing && state == "TRANSITIONING") move("STOPPED")
     }
 
     override fun close() {
+        closed = true
         ssdp.close()
         web.close()
     }

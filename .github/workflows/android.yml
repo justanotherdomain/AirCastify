@@ -187,10 +187,13 @@ jobs:
           path: packages/devices
       - name: Start the emulator
         id: emulator
+        timeout-minutes: 12
         run: .github/device.sh start "${{ matrix.image }}"
       - name: Test the app
+        timeout-minutes: 25
         run: .github/device.sh test
-      - name: Try the release build
+      - name: Cast with the release build
+        timeout-minutes: 10
         if: ${{ !cancelled() && steps.emulator.outcome == 'success' }}
         run: .github/device.sh release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
