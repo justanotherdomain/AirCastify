@@ -25,6 +25,7 @@ start)
   adb logcat -G 16M
   adb shell settings put system screen_off_timeout 1800000
   adb shell settings put secure immersive_mode_confirmations confirmed
+  adb shell locksettings set-disabled false # emulators have no lock screen unless asked
   adb shell mkdir -p /data/local/tmp/shots
   adb shell 'getprop ro.build.version.release; getprop ro.product.cpu.abilist; getconf PAGE_SIZE; cmd wifi status | head -5; uptime' | tee out/device.txt
   ;;
@@ -76,8 +77,9 @@ release)
   sleep 3
   shot release-ready
   look
-  spot=$(grep -a 'content-desc="Play on TV"' out/screen.xml | sed -E 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/' | awk '{print int(($1 + $3) / 2), int(($2 + $4) / 2)}')
-  adb shell input tap $spot
+  # Where a button is. They stay in place, and the screen can't be read while a clock runs on it.
+  spot() { grep -a "content-desc=\"$1\"" out/screen.xml | sed -E 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/' | awk '{print int(($1 + $3) / 2), int(($2 + $4) / 2)}'; }
+  adb shell input tap $(spot 'Play on TV')
   happens 'state PLAYING' 60
   happens 'video h264, audio ac3 eng\]'
   sleep 3
@@ -89,7 +91,10 @@ release)
   adb shell 'dumpsys battery unplug; dumpsys deviceidle force-idle; sleep 70'
   adb shell dumpsys activity services $app/.CastService | tee out/release-service.txt | grep -a 'isForeground=true'
   ! grep -a 'silent for' out/release-tv.txt || exit 1
-  adb shell cmd media_session dispatch stop
+  adb shell dumpsys deviceidle unforce
+  adb shell 'input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; am start -n org.aircastify.app/.MainActivity; sleep 5'
+  shot release-later
+  adb shell input tap $(spot Stop)
   happens 'action Stop'
   sleep 5
   ! adb shell ps -A -o NAME,ARGS | grep -aE "/lib/x86_64/lib(ffmpeg|ffprobe|aircastify)" || exit 1

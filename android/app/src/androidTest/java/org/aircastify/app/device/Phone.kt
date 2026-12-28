@@ -69,8 +69,9 @@ object Phone {
 
     // Android's own view of the app
 
-    val inForeground get() = "isForeground=true" in shell("dumpsys activity services $APP/.CastService")
-    val serviceExists get() = "ServiceRecord{" in shell("dumpsys activity services $APP/.CastService")
+    val service get() = shell("dumpsys activity services $APP/.CastService")
+    val inForeground get() = "isForeground=true" in service
+    val serviceExists get() = "ServiceRecord{" in service
     val staysAwake get() = "AirCastify:cast" in shell("dumpsys power").substringAfter("Wake Locks:").substringBefore("\n\n")
     val session get() = shell("dumpsys media_session").substringAfter("package=$APP", "").take(1500)
     val notification get() = context.getSystemService(NotificationManager::class.java).activeNotifications.firstOrNull()?.notification
@@ -106,6 +107,11 @@ object Phone {
             try { return see(text, seconds).click() } catch (_: StaleObjectException) {} // the screen changed just then
         }
         see(text).click()
+    }
+
+    fun tapExactly(text: String) {
+        until("“$text” is not on the screen") { device.hasObject(By.text(text)) }
+        device.findObject(By.text(text)).click()
     }
 
     /** Taps a slider at a part of its width, from 0 to 1. */

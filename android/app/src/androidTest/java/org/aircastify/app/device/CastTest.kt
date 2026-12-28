@@ -1,11 +1,11 @@
 package org.aircastify.app.device
 
+import android.os.Build
 import android.view.KeyEvent
 import java.io.File
 import org.aircastify.app.device.Phone.device
 import org.aircastify.app.device.Phone.find
 import org.aircastify.app.device.Phone.see
-import org.aircastify.app.device.Phone.shell
 import org.aircastify.app.device.Phone.shot
 import org.aircastify.app.device.Phone.tap
 import org.aircastify.app.device.Phone.until
@@ -83,6 +83,8 @@ class CastTest {
         shot("4-casting")
 
         until("the service is not in the foreground") { Phone.inForeground }
+        // A media player and a connected device: Android stops the first alone after a long pause
+        if (Build.VERSION.SDK_INT >= 31) Phone.assertHas(Phone.service, "types=0x00000012")
         assertEquals("Sample: Playing on ${tv.name}", Phone.notice)
         Phone.assertHas(Phone.session, "active=true")
         assertTrue("the phone may fall asleep", Phone.staysAwake)
@@ -149,9 +151,11 @@ class CastTest {
         device.wakeUp()
         Thread.sleep(3000)
         shot("6-lock-screen")
-        shell("cmd media_session dispatch pause")
-        until("the lock screen's pause does nothing", detail = { tv.actions }) { tv.state == "PAUSED_PLAYBACK" }
-        shell("cmd media_session dispatch stop")
+        tap("Pause")
+        until("the lock screen's button does nothing", detail = { tv.actions }) { tv.state == "PAUSED_PLAYBACK" }
+        tap("Play")
+        until("the lock screen's button does nothing", detail = { tv.actions }) { tv.state == "PLAYING" }
+        tv.stop()
         nothingLeft()
         until("the service was not ended") { !Phone.serviceExists }
         Phone.wake()
@@ -210,8 +214,18 @@ class CastTest {
         }
     }
 
-    @Test fun castsATorrentWhileItDownloads() = source().use {
+    /** Other apps can offer a torrent, but nothing starts before the owner agrees. */
+    private fun openTorrent() {
         Phone.open("Shared.torrent")
+        see("Add torrent file")
+        see("Shared.torrent")
+        assertEquals(emptyList<String>(), Phone.helpers)
+        shot("8-offer")
+        Phone.tapExactly("Add")
+    }
+
+    @Test fun castsATorrentWhileItDownloads() = source().use {
+        openTorrent()
         see("Ready", 60)
         see(tv.name)
         assertEquals(listOf("aircastify_torrent"), Phone.helpers)
@@ -219,7 +233,7 @@ class CastTest {
         Phone.play()
         untilOnTv()
         see("downloaded")
-        shot("8-torrent")
+        shot("9-torrent")
         assertTrue(now.live)
         device.sleep()
         Thread.sleep(15_000)
@@ -246,7 +260,7 @@ class CastTest {
     }
 
     @Test fun leavesNothingRunningWhenAndroidEndsIt() = source().use {
-        Phone.open("Shared.torrent")
+        openTorrent()
         see("Ready", 60)
         see(tv.name)
         tv.pace = 100_000

@@ -165,16 +165,18 @@ class FakeTv(private val folder: File, address: InetAddress, private val program
             }
         }
         if (!wanted(showing)) return
-        val result = JSONObject(run(programs, "ffprobe", "-v", "error", "-of", "json", "-show_streams", "-show_format", showing.file.path).second)
+        val result = JSONObject(run(programs, "ffprobe", "-v", "error", "-of", "json", "-show_streams", showing.file.path).second)
         showing.streams = result.getJSONArray("streams").let { list -> List(list.length()) { list.getJSONObject(it) } }
-        // A stream made on the fly does not say how long it is
-        showing.length = result.getJSONObject("format").optString("duration").toDoubleOrNull()
-            ?: Regex("out_time_us=(\\d+)").findAll(run(programs, "ffmpeg", "-v", "error", "-progress", "-", "-i", showing.file.path, "-map", "0:v", "-c", "copy", "-f", "matroska", "/dev/null", "-y").second).last().groupValues[1].toDouble() / 1e6
+        // Counted, because a stream made on the fly does not say it reliably
+        showing.length = Regex("out_time_us=(\\d+)").findAll(run(programs, "ffmpeg", "-v", "error", "-progress", "-", "-i", showing.file.path, "-map", "0:v", "-c", "copy", "-f", "matroska", "/dev/null", "-y").second).last().groupValues[1].toDouble() / 1e6
         begin(showing)
     }
 
     /** Not once the test is over or another video was sent. */
     private fun wanted(showing: Showing) = !closed && showings.last() === showing
+
+    /** What the stop button on the TV's remote does. */
+    @Synchronized fun stop() = move("STOPPED")
 
     @Synchronized private fun begin(showing: Showing) {
         if (showings.last() === showing && state == "TRANSITIONING") move("PLAYING")
