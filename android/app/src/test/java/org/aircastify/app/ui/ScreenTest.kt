@@ -15,6 +15,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
@@ -51,6 +52,14 @@ class ScreenTest {
     private fun tap(label: String) = screen.onNodeWithContentDescription(label).performClick()
     private fun tapText(text: String) = screen.onNodeWithText(text).performClick()
     private fun called() = screen.runOnIdle { caster.calls.toList() }
+
+    // The height that a phone of 851 dp leaves between its bars
+    @Test @Config(qualifiers = "w393dp-h776dp-xhdpi") fun `the start screen shows a missing Wi-Fi without scrolling`() {
+        show(Demo.empty.copy(offline = true))
+        val notice = screen.onNodeWithText("Waiting for Wi-Fi", substring = true).fetchSemanticsNode()
+        val height = screen.onRoot().fetchSemanticsNode().size.height
+        assertTrue("it ends at ${notice.positionInRoot.y + notice.size.height} of $height", notice.positionInRoot.y + notice.size.height < height)
+    }
 
     @Test fun `play sends the selected video to the TV`() {
         show(ready)

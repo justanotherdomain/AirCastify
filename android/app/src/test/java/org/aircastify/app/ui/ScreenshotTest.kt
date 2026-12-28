@@ -71,6 +71,7 @@ class ScreenshotTest {
     private fun tapText(text: String) = screen.onNodeWithText(text).performClick()
 
     @Test fun empty() = show("01-empty", Demo.empty)
+    @Test @Config(qualifiers = "w393dp-h851dp-xhdpi") fun emptyOffline() = show("01-empty-offline", Demo.empty.copy(televisions = emptyList(), television = null, offline = true))
     @Test fun ready() = show("02-ready", ready)
     @Test fun casting() = show("03-casting", casting)
 

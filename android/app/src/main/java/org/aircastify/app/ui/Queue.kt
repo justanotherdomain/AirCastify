@@ -125,12 +125,13 @@ fun Welcome(state: CasterState, desk: Desk) = BoxWithConstraints(Modifier.fillMa
     }
     Row(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterVertically) {
         if (low) Box(Modifier.weight(.7f), Alignment.Center) { art(360) }
-        // The art takes whatever height the words and buttons leave
+        // The art takes whatever height the words, buttons and notices leave
+        val notices = listOf(state.offline, state.openingTorrents > 0).count { it }
         Column(
             Modifier.weight(1f, fill = false).widthIn(max = 480.dp).verticalScroll(rememberScrollState()).heightIn(min = height).padding(horizontal = 24.dp, vertical = 16.dp),
             if (low) Arrangement.Center else Arrangement.SpaceBetween,
         ) {
-            if (!low) Box(Modifier.fillMaxWidth(), Alignment.Center) { art((height - 410.dp * LocalDensity.current.fontScale).value.toInt().coerceIn(140, 420)) }
+            if (!low) Box(Modifier.fillMaxWidth(), Alignment.Center) { art((height - (410 + 84 * notices).dp * LocalDensity.current.fontScale).value.toInt().coerceIn(140, 420)) }
             Column { content() }
         }
     }
