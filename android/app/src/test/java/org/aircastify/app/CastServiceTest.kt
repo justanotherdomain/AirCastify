@@ -131,6 +131,8 @@ class CastServiceTest {
             until("playing") { caster.state.value.run { casting && !paused } }
             player.seekToNext()
             until("the next one") { caster.state.value.run { casting && playing?.name == "Two" && position > 1 } }
+            assertFalse("nothing follows", player.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT) || player.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM))
+            assertEquals(listOf("Pause", "Stop"), notification(service).actions.map { it.title.toString() })
             assertFalse(shadowOf(service).isForegroundStopped)
             tv.stop()
             until("over") { shadowOf(service).isStoppedBySelf }

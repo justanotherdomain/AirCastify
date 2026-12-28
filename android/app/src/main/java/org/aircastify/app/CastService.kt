@@ -128,7 +128,7 @@ class CastService : Service() {
         val buttons = listOfNotNull(
             button(Media.drawable.media3_icon_play, "Play", PLAY_PAUSE).takeIf { state.casting && state.paused },
             button(Media.drawable.media3_icon_pause, "Pause", PLAY_PAUSE).takeIf { state.casting && !state.paused },
-            button(Media.drawable.media3_icon_next, "Next", NEXT).takeIf { state.next != null },
+            button(Media.drawable.media3_icon_next, "Next", NEXT).takeIf { state.canSkip },
             button(Media.drawable.media3_icon_stop, "Stop", STOP),
         )
         val tv = state.television?.name ?: "TV"
@@ -159,6 +159,9 @@ class CastService : Service() {
     }
 }
 
+/** The same rule as for the button in the app. */
+private val CasterState.canSkip get() = next != null && !preparing
+
 /** Shows the TV to Android as a player, which gives the lock screen controls and points the volume keys at the TV. */
 @OptIn(UnstableApi::class)
 internal class TvPlayer(private val caster: Caster) : SimpleBasePlayer(Looper.getMainLooper()) {
@@ -173,7 +176,10 @@ internal class TvPlayer(private val caster: Caster) : SimpleBasePlayer(Looper.ge
         val playing = state.casting && !state.paused
         val position = if (item == state.selected) (state.position * 1000).toLong() else 0
         return State.Builder()
-            .setAvailableCommands(if (state.tvVolume == null) COMMANDS else COMMANDS.buildUpon().addAll(*VOLUME).build())
+            .setAvailableCommands(COMMANDS.buildUpon().apply {
+                if (state.tvVolume != null) addAll(*VOLUME)
+                if (state.canSkip) addAll(*SKIP)
+            }.build())
             .setPlaylist(listOfNotNull(entry(item, duration), state.next?.takeIf { it != item }?.let { entry(it) }))
             .setCurrentMediaItemIndex(0)
             .setPlaybackState(if (state.casting) Player.STATE_READY else Player.STATE_BUFFERING)
@@ -209,9 +215,10 @@ internal class TvPlayer(private val caster: Caster) : SimpleBasePlayer(Looper.ge
     private companion object {
         val COMMANDS: Player.Commands = Player.Commands.Builder().addAll(
             Player.COMMAND_PLAY_PAUSE, Player.COMMAND_STOP, Player.COMMAND_RELEASE,
-            Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM, Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+            Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
             Player.COMMAND_GET_CURRENT_MEDIA_ITEM, Player.COMMAND_GET_TIMELINE, Player.COMMAND_GET_METADATA, Player.COMMAND_GET_DEVICE_VOLUME,
         ).build()
+        val SKIP = intArrayOf(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
         val VOLUME = intArrayOf(Player.COMMAND_SET_DEVICE_VOLUME_WITH_FLAGS, Player.COMMAND_ADJUST_DEVICE_VOLUME_WITH_FLAGS)
     }
 }
