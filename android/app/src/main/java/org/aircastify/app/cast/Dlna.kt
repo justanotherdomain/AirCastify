@@ -10,6 +10,7 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetSocketAddress
 import java.net.MalformedURLException
+import java.net.MulticastSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.URL
@@ -53,7 +54,7 @@ object Dlna {
 
     // Discovery
 
-    /** Takes about 3 seconds. [bind] can tie the socket to the Wi-Fi network before it is used. */
+    /** Takes about 3 seconds. [bind] can tie the socket to the Wi-Fi network before it is used. It gets a MulticastSocket. */
     suspend fun discover(
         target: InetSocketAddress = InetSocketAddress("239.255.255.250", 1900),
         bind: (DatagramSocket) -> Unit = {},
@@ -208,7 +209,7 @@ object Dlna {
         } ?: throw CastError("This phone has no network route to the TV.")
     }
 
-    private fun datagram() = try { DatagramSocket() } catch (_: IOException) { throw CastError("Could not open a network socket.") }
+    private fun datagram(): DatagramSocket = try { MulticastSocket(0) } catch (_: IOException) { throw CastError("Could not open a network socket.") }
 
     private class Reply(val status: Int, val body: ByteArray)
 

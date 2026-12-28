@@ -6,6 +6,8 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.MulticastSocket
+import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
@@ -282,6 +284,15 @@ class DlnaTest {
                 assertEquals(206, rest.status)
                 assertArrayEquals(source.bytes, start.body + rest.body)
             }
+        }
+    }
+
+    @Test fun theSearchCanLeaveThroughOneInterface() = runBlocking {
+        FakeTv().use { fake ->
+            val loopback = NetworkInterface.getByInetAddress(InetAddress.getByName("127.0.0.1"))
+            var chosen: NetworkInterface? = null
+            Dlna.discover(fake.discovery) { (it as MulticastSocket).networkInterface = loopback; chosen = it.networkInterface }
+            assertEquals(loopback, chosen)
         }
     }
 

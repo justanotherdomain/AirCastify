@@ -5,8 +5,10 @@ package main
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 
 	"github.com/anacrolix/torrent"
@@ -25,9 +27,15 @@ func tune(c *torrent.ClientConfig) {
 	c.UploadRateLimiter = rate.NewLimiter(256<<10, 256<<10)
 	c.DefaultStorage = storage.NewFileOpts(storage.NewFileClientOpts{
 		ClientBaseDir:   c.DataDir,
+		FilePathMaker:   storedName,
 		PieceCompletion: storage.NewMapPieceCompletion(), // the download is deleted with the session
 		DisableMmap:     true,                            // Android counts mapped videos as the app's memory
 	})
+}
+
+// The real name can be longer than a phone's 255 bytes, above all in Cyrillic or Hindi. The app still shows it.
+func storedName(o storage.FilePathMakerOpts) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(o.File.BestPath(), "/"))))
 }
 
 var control struct {

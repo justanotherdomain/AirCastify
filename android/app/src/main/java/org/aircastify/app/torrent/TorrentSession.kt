@@ -13,12 +13,20 @@ import kotlinx.coroutines.withContext
 import org.aircastify.app.QueueItem
 import org.aircastify.app.TorrentStatus
 import org.aircastify.app.cast.CastError
+import org.aircastify.app.media.readAtMost
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
 /** One open torrent. A bundled helper downloads the parts being read and serves them on this phone only. */
-class TorrentSession private constructor(val videos: List<QueueItem>, private val process: Process, private val folder: File) {
+class TorrentSession private constructor(val videos: List<QueueItem>, private val process: Process, private val folder: File, private val source: Source) {
+    /** Enough to open the same torrent again: its link, or what was in its file. */
+    private class Source(val link: String, val file: ByteArray?)
+
+    /** Opens the same torrent in [folder], for when the helper has ended. */
+    suspend fun reopen(program: String, environment: Map<String, String>, folder: File) =
+        open(program, environment, folder) { if (source.file == null) source.link else save(source.file, it) }
+
     /** Why the helper ended by itself, for example because the phone is full, or null while it runs. */
     fun failure(): String? = if (process.isAlive) null else "The torrent stopped. ${reason(folder) ?: "Try again."}"
 
@@ -30,13 +38,13 @@ class TorrentSession private constructor(val videos: List<QueueItem>, private va
     }
 
     /** Stops the download and deletes what was cached. */
-    suspend fun close() = withContext(NonCancellable + Dispatchers.IO) {
+    suspend fun close() = withContext<Unit>(NonCancellable + Dispatchers.IO) {
         process.destroyForcibly().waitFor()
         folder.deleteRecursively()
     }
 
     companion object {
-        private const val LARGEST_FILE = 10 shl 20
+        const val LARGEST_FILE = 10 shl 20
         private const val LOG = "log.txt"
 
         /**
@@ -48,7 +56,9 @@ class TorrentSession private constructor(val videos: List<QueueItem>, private va
             var process: Process? = null
             try {
                 withContext(Dispatchers.IO) { folder.mkdirs() }
-                val command = listOf(program, source(folder), folder.path)
+                val link = source(folder)
+                val origin = Source(link, if (link.startsWith("magnet:")) null else withContext(Dispatchers.IO) { File(link).readBytes() })
+                val command = listOf(program, link, folder.path)
                 // Its input stays open: the helper exits when that closes, even if the app crashes
                 // Kept here and not returned, because a cancelled caller never gets what withContext returns
                 withContext(NonCancellable + Dispatchers.IO) {
@@ -68,7 +78,7 @@ class TorrentSession private constructor(val videos: List<QueueItem>, private va
                 return TorrentSession(List(videos.length()) {
                     val video = videos.getJSONObject(it)
                     QueueItem(video.getString("url"), video.getString("name").substringBeforeLast('.'), isTorrent = true)
-                }, running, folder).also { session = it }
+                }, running, folder, origin).also { session = it }
             } finally {
                 if (session == null) withContext(NonCancellable + Dispatchers.IO) {
                     process?.destroyForcibly()?.waitFor()
@@ -128,18 +138,6 @@ class TorrentSession private constructor(val videos: List<QueueItem>, private va
             // Every .torrent file is a dictionary, which starts with a d
             if (data.size > LARGEST_FILE || data.firstOrNull() != 'd'.code.toByte()) throw CastError("That isn't a .torrent file.")
             return File(folder, "source.torrent").apply { writeBytes(data) }.path
-        }
-
-        /** Reads one byte more when there is more, so that a file that is too large can be told apart. */
-        fun java.io.InputStream.readAtMost(limit: Int): ByteArray {
-            val data = java.io.ByteArrayOutputStream()
-            val buffer = ByteArray(65_536)
-            while (data.size() <= limit) {
-                val count = read(buffer, 0, minOf(buffer.size, limit + 1 - data.size()))
-                if (count < 0) break
-                data.write(buffer, 0, count)
-            }
-            return data.toByteArray()
         }
     }
 }

@@ -8,14 +8,27 @@ import java.util.Locale
 data class Track(val id: Int, val kind: String, val codec: String, val language: String, val title: String) {
     val isImageSubtitle get() = codec in setOf("hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle")
 
+    /** The language in a form that can be compared. */
+    val languageCode get() = normalised(language)
+
     val label: String
         get() = listOf(if (language.isEmpty()) "Track $id" else languageName(language), title, codec.uppercase(Locale.ROOT))
             .filter { it.isNotEmpty() }.joinToString(" · ")
 
-    val matchesSystemLanguage get() = language.isNotEmpty() && languageName(language) == languageName(Locale.getDefault().language)
+    val matchesSystemLanguage get() = language.isNotEmpty() && languageCode == normalised(Locale.getDefault().language)
 
     companion object {
-        fun languageName(code: String): String = Locale.forLanguageTag(code).displayLanguage.ifEmpty { code }
+        fun languageName(code: String): String = Locale.forLanguageTag(normalised(code)).displayLanguage.ifEmpty { code }
+
+        /** Two letters where they exist: "de" for "deu", for "ger" as MKV files write it, and for "de-AT". */
+        internal fun normalised(code: String): String = code.lowercase(Locale.ROOT).substringBefore('-').let { CODES[it] ?: it }
+
+        private val CODES by lazy {
+            // Android does not know the second set of three-letter codes, nor that two letters were replaced
+            val others = "alb sq arm hy baq eu bur my chi zh cze cs dut nl fre fr geo ka ger de gre el ice is mac mk mao mi may ms per fa rum ro slo sk tib bo wel cy iw he in id ji yi nb no nob no"
+            Locale.getISOLanguages().associateBy { Locale.forLanguageTag(it).isO3Language } +
+                others.split(" ").chunked(2).associate { (old, new) -> old to new } + mapOf("heb" to "he", "ind" to "id", "yid" to "yi")
+        }
     }
 }
 

@@ -1,5 +1,7 @@
 package org.aircastify.app.media
 
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
 import java.io.FileInputStream
@@ -30,4 +32,22 @@ class OpenFile(private val file: FileInputStream) : FileSource, Closeable by fil
 class OwnFile(private val file: File, override val contentType: String) : FileSource {
     override val size get() = file.length()
     override fun open(offset: Long): InputStream = FileInputStream(file).apply { channel.position(offset) }
+}
+
+/** Text or other small content that is already in memory. */
+class InMemory(private val data: ByteArray, override val contentType: String) : FileSource {
+    override val size get() = data.size.toLong()
+    override fun open(offset: Long): InputStream = ByteArrayInputStream(data, offset.toInt(), data.size)
+}
+
+/** Reads one byte more than [limit] when there is more, so that a file that is too large can be told apart. */
+internal fun InputStream.readAtMost(limit: Int): ByteArray {
+    val data = ByteArrayOutputStream()
+    val buffer = ByteArray(65_536)
+    while (data.size() <= limit) {
+        val count = read(buffer, 0, minOf(buffer.size, limit + 1 - data.size()))
+        if (count < 0) break
+        data.write(buffer, 0, count)
+    }
+    return data.toByteArray()
 }

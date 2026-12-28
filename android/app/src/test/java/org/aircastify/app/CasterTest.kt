@@ -177,6 +177,26 @@ class CasterTest {
         assertEquals(start.selected, caster.state.value.selected)
     }
 
+    @Test fun readsSubtitlesInOldEncodings() = runBlocking<Unit> {
+        phone.space = 1000
+        ready(clip("Film.mkv", 30))
+        val text = "1\n00:00:01,000 --> 00:00:02,000\nPerché no?\n\n2\n00:00:03,000 --> 00:00:04,000\nPlain\n"
+        for (encoding in listOf("ISO-8859-1", "UTF-16", "UTF-8")) {
+            val srt = File(folder.root, "$encoding.srt").apply { writeBytes(text.toByteArray(charset(encoding))) }
+            on { dismissError(); useSubtitleFile("content://${srt.path}") }
+            state("subtitles") { (options.subtitles as? SubtitleChoice.File)?.name == srt.name }
+            val count = tv.showings.size
+            on { cast() }
+            until("$encoding does not play: ${caster.state.value.error}") { tv.showings.size > count && tv.showings.last().length > 0 }
+            assertNull(encoding, caster.state.value.error)
+            val shown = File(folder.root, "out.srt").also { make("-i", tv.showings.last().file.path, "-map", "0:s", it.path) }.readText()
+            assertTrue("$encoding: $shown", "Perché no?" in shown && "Plain" in shown)
+        }
+        val film = File(folder.root, "huge.srt").apply { outputStream().use { out -> repeat(11) { out.write(ByteArray(1 shl 20) { 'a'.code.toByte() }) } } }
+        on { useSubtitleFile("content://${film.path}") }
+        assertEquals("That file is too big to be subtitles.", state("refused") { error != null }.error)
+    }
+
     @Test fun seeksPausesAndTurnsTheVolume() = runBlocking<Unit> {
         tv.speed = 10.0
         ready(clip("Film.mkv", 200))
@@ -343,10 +363,10 @@ class CasterTest {
 
     private fun script(text: String) = File(folder.root, "script-${System.nanoTime()}").apply { writeText("#!/bin/sh\n$text\n"); setExecutable(true) }.path
 
-    private suspend fun helper(local: MediaServer, seconds: Int = 60): File {
-        val video = OwnFile(video(File(folder.root, "torrent.mkv"), seconds), "application/octet-stream")
+    private suspend fun helper(local: MediaServer, seconds: Int = 60, name: String = "torrent"): File {
+        val video = OwnFile(video(File(folder.root, "$name.mkv"), seconds), "application/octet-stream")
         val url = local.add(video, "video", "127.0.0.1")
-        val log = File(folder.root, "commands")
+        val log = File(folder.root, "$name-commands")
         phone.programs["aircastify_torrent"] = script("""
             echo "${'$'}1" > "$log"
             [ "${'$'}1" = magnet:wait ] && exec sleep 60
@@ -387,6 +407,44 @@ class CasterTest {
             assertEquals("The torrent stopped. Try again.", state("error") { error != null }.error)
             on { state.queue.forEach(::remove) }
             until("the download is left") { phone.temporary.list()!!.none { it.startsWith("torrent") } }
+        }
+    }
+
+    @Test fun opensATorrentAgainWhenItsHelperDied() = runBlocking<Unit> {
+        MediaServer(InetAddress.getByName("127.0.0.1")).use { local ->
+            val log = helper(local)
+            val file = File(folder.root, "x.torrent").apply { writeText("d4:infoe") }
+            on { search(); addTorrentFile("content://$file") }
+            val before = state("ready") { canCast && queue.size == 2 }
+            file.delete() // it can be opened again without the file
+            fun dies() = children().first { it.pid() !in this@CasterTest.before && "script" in it.info().commandLine().orElse("") }.let { it.destroyForcibly(); it.onExit().join() }
+            on { cast() }
+            state("moving") { position > 5 }
+            dies()
+            tv.stop()
+            val stopped = state("stopped") { error != null }
+            assertTrue(stopped.position > 5)
+
+            val again = helper(local, name = "again") // new addresses
+            on { dismissError(); setOptions(state.value.options.copy(volume = 1.5)); cast() }
+            val casting = state("cast again") { casting && position > stopped.position + 1 }
+            assertNull(casting.error)
+            assertEquals("the same place in the queue", before.queue, casting.queue)
+            assertEquals(1.5, casting.castOptions!!.volume, 0.0)
+            assertTrue("goes on where it stopped", tv.showings.last().length < 58)
+            assertTrue(again.readText().trim().endsWith("source.torrent"))
+            assertEquals("only one download is kept", 1, phone.temporary.list()!!.count { it.startsWith("torrent") })
+
+            // The other video of the same torrent, whose helper has died too
+            on { stop() }
+            state("idle") { !this.casting && !preparing }
+            dies()
+            phone.programs["aircastify_torrent"] = script("exit 1")
+            on { cast() }
+            assertEquals("The torrent could not be opened again. Remove it and add it again.", state("gave up") { error != null }.error)
+            on { state.value.queue.forEach(::remove) }
+            until("the download is left") { phone.temporary.list()!!.none { it.startsWith("torrent") } }
+            assertTrue(log.exists())
         }
     }
 

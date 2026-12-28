@@ -27,9 +27,12 @@ import org.aircastify.app.cast.MediaServer
 import org.aircastify.app.cast.NetworkBlocked
 import org.aircastify.app.cast.Television
 import org.aircastify.app.media.FFmpeg
+import org.aircastify.app.media.InMemory
 import org.aircastify.app.media.OpenFile
 import org.aircastify.app.media.OutOfSpace
 import org.aircastify.app.media.OwnFile
+import org.aircastify.app.media.decodeSubtitles
+import org.aircastify.app.media.readAtMost
 import org.aircastify.app.torrent.TorrentSession
 
 /** What the engine needs from the phone. The tests use a computer instead. */
@@ -74,11 +77,16 @@ class Caster(private val phone: Phone, private val scope: CoroutineScope, privat
     private val local = MediaServer(InetAddress.getByName(LOOPBACK)) // for ffmpeg, which cannot open content:// addresses
     private val copies = File(phone.temporary, "cast")
     private val files = mutableMapOf<String, OpenFile>()
-    private val inputs = mutableMapOf<String, String>() // where ffmpeg finds each opened file
-    private val torrents = mutableMapOf<TorrentSession, List<QueueItem>>()
+    private val inputs = mutableMapOf<String, String>() // where ffmpeg finds each item of the queue
+    private val torrents = mutableListOf<Torrent>()
     private val torrentJobs = mutableListOf<Job>()
     private val frames = object : LinkedHashMap<String, ByteArray>(16, .75f, true) {
         override fun removeEldestEntry(eldest: Map.Entry<String, ByteArray>) = size > 24
+    }
+
+    /** The videos keep their place in the queue when the helper has to be started again. */
+    private class Torrent(var session: TorrentSession) {
+        val videos = session.videos
     }
 
     private var loadJob: Job? = null
@@ -107,7 +115,7 @@ class Caster(private val phone: Phone, private val scope: CoroutineScope, privat
         }
         scope.launch {
             phone.onMobileData.collect { mobile ->
-                torrents.keys.toList().forEach { it.pause(mobile) }
+                torrents.toList().forEach { it.session.pause(mobile) }
                 if (mobile && torrents.isNotEmpty()) fail("Torrents only download on Wi-Fi. They go on when the phone is back on it.")
             }
         }
@@ -139,7 +147,7 @@ class Caster(private val phone: Phone, private val scope: CoroutineScope, privat
 
     override fun addTorrentFile(uri: String) = openTorrent { folder ->
         val (_, file) = phone.open(uri)
-        with(TorrentSession) { save(file.use { it.open(0).readAtMost(file.size.coerceAtMost(20 shl 20).toInt()) }, folder) }
+        TorrentSession.save(file.use { it.open(0).readAtMost(TorrentSession.LARGEST_FILE) }, folder)
     }
 
     override fun addLink(text: String) {
@@ -159,9 +167,9 @@ class Caster(private val phone: Phone, private val scope: CoroutineScope, privat
             try {
                 attempt {
                     cleaned.join()
-                    val folder = File(phone.temporary, "torrent-${UUID.randomUUID()}")
-                    val session = TorrentSession.open(phone.program("aircastify_torrent"), phone.torrentEnvironment, folder) { withContext(Dispatchers.IO) { source(it) } }
-                    torrents[session] = session.videos
+                    val session = TorrentSession.open(phone.program(TORRENT), phone.torrentEnvironment, torrentFolder()) { withContext(Dispatchers.IO) { source(it) } }
+                    torrents += Torrent(session)
+                    session.videos.forEach { inputs[it.uri] = it.uri }
                     if (phone.onMobileData.value) session.pause(true)
                     append(session.videos)
                 }
@@ -169,6 +177,22 @@ class Caster(private val phone: Phone, private val scope: CoroutineScope, privat
                 update { copy(openingTorrents = openingTorrents - 1) }
             }
         }
+    }
+
+    private fun torrentFolder() = File(phone.temporary, "torrent-${UUID.randomUUID()}")
+
+    /** Starts the torrent's helper again if it has ended, for example because the phone was full. */
+    private suspend fun wake(item: QueueItem) {
+        val torrent = torrents.firstOrNull { item in it.videos } ?: return
+        if (torrent.session.failure() == null) return
+        if (phone.onMobileData.value) throw CastError("Torrents only download on Wi-Fi. Connect to Wi-Fi and try again.")
+        torrent.session.close() // gives back the space first
+        val session = try { torrent.session.reopen(phone.program(TORRENT), phone.torrentEnvironment, torrentFolder()) } catch (_: CastError) {
+            throw CastError("The torrent could not be opened again. Remove it and add it again.")
+        }
+        torrent.session = session
+        if (torrent !in torrents) return session.close() // removed in the meantime
+        torrent.videos.zip(session.videos) { old, new -> inputs[old.uri] = new.uri }
     }
 
     override fun cancelTorrents() = torrentJobs.forEach { it.cancel() }
@@ -186,9 +210,9 @@ class Caster(private val phone: Phone, private val scope: CoroutineScope, privat
         inputs -= item.uri
         files.remove(item.uri)?.close()
         if (!item.isTorrent) phone.forget(item.uri)
-        for ((session, videos) in torrents.toMap()) if (videos.none { it in now.queue }) {
-            torrents -= session
-            scope.launch { session.close() }
+        for (torrent in torrents.filter { torrent -> torrent.videos.none { it in now.queue } }) {
+            torrents -= torrent
+            scope.launch { torrent.session.close() }
         }
     }
 
@@ -206,6 +230,7 @@ class Caster(private val phone: Phone, private val scope: CoroutineScope, privat
         if (item == null) return
         loadJob = scope.launch {
             attempt {
+                wake(item)
                 val media = ffmpeg.probe(input(item))
                 if (media.tracks.none { it.kind == "video" }) throw CastError("“${item.name}” has no video in it.")
                 update { copy(media = media, options = previous.carriedTo(media)) }
@@ -213,13 +238,13 @@ class Caster(private val phone: Phone, private val scope: CoroutineScope, privat
         }
         if (item.isTorrent) statusJob = scope.launch {
             while (true) {
-                TorrentSession.status(item.uri)?.let { update { copy(torrent = it) } }
+                inputs[item.uri]?.let { TorrentSession.status(it) }?.let { update { copy(torrent = it) } }
                 delay(2 * tick)
             }
         }
     }
 
-    private fun input(item: QueueItem) = if (item.isTorrent) item.uri else inputs[item.uri] ?: throw CastError("“${item.name}” is no longer in the queue.")
+    private fun input(item: QueueItem) = inputs[item.uri] ?: throw CastError("“${item.name}” is no longer in the queue.")
 
     /** Shows what goes wrong, in plain words. */
     private suspend fun attempt(action: suspend () -> Unit) {
@@ -243,7 +268,13 @@ class Caster(private val phone: Phone, private val scope: CoroutineScope, privat
         val item = now.selected
         scope.launch {
             attempt {
-                val name = open(uri)
+                val (name, data) = withContext(Dispatchers.IO) {
+                    val (name, file) = phone.open(uri)
+                    name to file.use { it.open(0).readAtMost(LARGEST_SUBTITLES) }
+                }
+                phone.forget(uri)
+                if (data.size > LARGEST_SUBTITLES) throw CastError("That file is too big to be subtitles.")
+                inputs[uri] = local.add(InMemory(decodeSubtitles(data).toByteArray(), "text/plain"), name, LOOPBACK)
                 if (now.selected == item) update { copy(options = options.copy(subtitles = SubtitleChoice.File(uri, name))) }
             }
         }
@@ -345,10 +376,11 @@ class Caster(private val phone: Phone, private val scope: CoroutineScope, privat
         try {
             attempt {
                 liveFailure = null
+                wake(item)
                 update { copy(playing = item) }
                 val live = item.isTorrent || !loadCopy(item, options, tv, start)
                 if (live) {
-                    if (item.isTorrent) TorrentSession.status(item.uri)?.let { checkSpace(it.size - it.done) }
+                    if (item.isTorrent) TorrentSession.status(input(item))?.let { checkSpace(it.size - it.done) }
                     target = tv
                     loadLive(item, options, tv, start)
                 }
@@ -396,7 +428,7 @@ class Caster(private val phone: Phone, private val scope: CoroutineScope, privat
         if (phone.freeSpace() < size + SPARE) throw CastError("Not enough free space on the phone. This video needs ${FFmpeg.size(size)} while casting.")
     }
 
-    private fun failure(item: QueueItem) = torrents.entries.firstOrNull { item in it.value }?.key?.failure() ?: liveFailure
+    private fun failure(item: QueueItem) = torrents.firstOrNull { item in it.videos }?.session?.failure() ?: liveFailure
 
     /** Tracks the TV until it stops. Returns true when the video ran to its end. */
     private suspend fun follow(item: QueueItem, options: CastOptions, tv: Television, start: Double, duration: Double, live: Boolean): Boolean {
@@ -510,7 +542,7 @@ class Caster(private val phone: Phone, private val scope: CoroutineScope, privat
         cancelTorrents()
         loadJob?.cancel()
         statusJob?.cancel()
-        val sessions = torrents.keys.toList()
+        val sessions = torrents.map { it.session }
         torrents.clear()
         local.unpublish()
         inputs.clear()
@@ -525,13 +557,15 @@ class Caster(private val phone: Phone, private val scope: CoroutineScope, privat
     private companion object {
         const val LOOPBACK = "127.0.0.1"
         const val SPARE = 500_000_000L
+        const val LARGEST_SUBTITLES = 10 shl 20
+        const val TORRENT = "aircastify_torrent"
     }
 }
 
 /** Keeps the languages and sound settings picked for the previous episode. */
 internal fun CastOptions.carriedTo(media: MediaInfo) = copy(
-    audio = media.audio.firstOrNull { it.language == audio?.language } ?: media.audio.firstOrNull { it.matchesSystemLanguage } ?: media.audio.firstOrNull(),
-    subtitles = (subtitles as? SubtitleChoice.Embedded)?.let { old -> media.subtitles.firstOrNull { it.language == old.track.language } }
+    audio = media.audio.firstOrNull { it.languageCode == audio?.languageCode } ?: media.audio.firstOrNull { it.matchesSystemLanguage } ?: media.audio.firstOrNull(),
+    subtitles = (subtitles as? SubtitleChoice.Embedded)?.let { old -> media.subtitles.firstOrNull { it.languageCode == old.track.languageCode } }
         ?.let(SubtitleChoice::Embedded) ?: SubtitleChoice.None,
     audioDelay = 0.0,
     subtitleDelay = 0.0,

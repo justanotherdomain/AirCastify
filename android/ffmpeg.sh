@@ -62,5 +62,9 @@ mkdir -p "$notices"
   echo "AirCastify includes FFmpeg $version (https://ffmpeg.org), unmodified, under the GNU Lesser General Public License 2.1 or later."
   echo "Source code: https://ffmpeg.org/releases/ffmpeg-$version.tar.xz, also attached to each AirCastify release."
   printf 'Built by android/ffmpeg.sh in the AirCastify source code, with these options:\n\n%s\n\n' "${options[*]}"
+  echo "This software is based in part on the work of the Independent JPEG Group. FFmpeg adapted three of its files, libavcodec/jfdctfst.c, jfdctint_template.c and jrevdct.c, as the source code shows."
+  printf '\n===== LICENSE.md\n\n'
+  cat "$work/ffmpeg-$version/LICENSE.md"
+  printf '\n===== COPYING.LGPLv2.1\n\n'
   cat "$work/ffmpeg-$version/COPYING.LGPLv2.1"
 } > "$notices/ffmpeg.txt"

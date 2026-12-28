@@ -146,17 +146,19 @@ class FFmpeg(private val folder: File, private val program: (String) -> String) 
         /** Input, track and codec arguments shared by both ways of casting. Video is never re-encoded. */
         private fun trackArguments(source: String, options: CastOptions, subtitleFile: String?, start: Double): Pair<List<String>, String?> {
             val seek = if (start > 0) listOf("-ss", number(start)) else emptyList()
-            val inputs = (seek + listOf("-i", source)).toMutableList()
+            // Old AVI files do not say when to show each picture, and an MKV has to
+            val video = listOf("-fflags", "+genpts", "-i", source)
+            val inputs = (seek + video).toMutableList()
             var count = 1
             // Reading the file a second time lets a delay move one track without the others
-            fun delayed(path: String, delay: Double): Int {
-                inputs += seek + listOf("-itsoffset", number(delay), "-i", path)
+            fun delayed(input: List<String>, delay: Double): Int {
+                inputs += seek + listOf("-itsoffset", number(delay)) + input
                 return count++
             }
 
             val output = mutableListOf("-map", "0:v:0", "-c:v", "copy")
             options.audio?.let { audio ->
-                val index = if (options.audioDelay == 0.0) 0 else delayed(source, options.audioDelay)
+                val index = if (options.audioDelay == 0.0) 0 else delayed(video, options.audioDelay)
                 output += listOf("-map", "$index:${audio.id}", "-disposition:a:0", "default")
                 // Many TVs, Samsung included, cannot decode these
                 val unsupported = audio.codec in listOf("dts", "truehd")
@@ -169,8 +171,8 @@ class FFmpeg(private val folder: File, private val program: (String) -> String) 
             }
             val subtitleMap = when (val choice = options.subtitles) {
                 SubtitleChoice.None -> null
-                is SubtitleChoice.Embedded -> "${if (options.subtitleDelay == 0.0) 0 else delayed(source, options.subtitleDelay)}:${choice.track.id}"
-                is SubtitleChoice.File -> "${delayed(subtitleFile ?: choice.uri, options.subtitleDelay)}:0"
+                is SubtitleChoice.Embedded -> "${if (options.subtitleDelay == 0.0) 0 else delayed(video, options.subtitleDelay)}:${choice.track.id}"
+                is SubtitleChoice.File -> "${delayed(listOf("-i", subtitleFile ?: choice.uri), options.subtitleDelay)}:0"
             }
             if (subtitleMap != null) {
                 output += listOf("-map", subtitleMap, "-c:s", if (options.hasImageSubtitles) "copy" else "srt", "-disposition:s:0", "default")
@@ -185,7 +187,9 @@ class FFmpeg(private val folder: File, private val program: (String) -> String) 
         }
 
         internal fun liveArguments(input: String, options: CastOptions, subtitleFile: String?, start: Double) =
-            trackArguments(input, options, subtitleFile, start).first + listOf("-f", "matroska", "pipe:1")
+            trackArguments(input, options, subtitleFile, start).first +
+                // Or a stream from the middle claims to be as long as the whole video
+                (if (start > 0) listOf("-metadata:s", "DURATION=") else emptyList()) + listOf("-f", "matroska", "pipe:1")
 
         internal fun frameArguments(input: String, seconds: Double) =
             listOf("-v", "error", "-nostdin", "-ss", number(seconds), "-i", input, "-map", "0:v:0", "-frames:v", "1",

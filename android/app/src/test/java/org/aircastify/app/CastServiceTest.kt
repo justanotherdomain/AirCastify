@@ -19,6 +19,7 @@ import android.provider.OpenableColumns
 import androidx.media3.common.DeviceInfo
 import androidx.media3.common.Player
 import java.io.File
+import java.net.InetAddress
 import java.time.Duration
 import kotlin.io.path.createSymbolicLinkPointingTo
 import org.aircastify.app.media.tool
@@ -155,6 +156,13 @@ class CastServiceTest {
         } finally {
             stray.destroyForcibly()
         }
+    }
+
+    @Test fun recognisesThePhonesOwnHotspot() {
+        val address = InetAddress.getByName("192.168.43.1")
+        for (name in listOf("wlan0", "wlan1", "ap0", "swlan0", "softap0")) assertTrue(name, isHotspot(name, listOf(address)))
+        for (name in listOf("rmnet_data0", "ccmni1", "tun0", "lo", "p2p0", "dummy0")) assertFalse(name, isHotspot(name, listOf(address)))
+        assertFalse("no address yet", isHotspot("wlan0", listOf(InetAddress.getByName("fe80::1"))))
     }
 
     @Test fun endsWhenSwipedAwayIdle() {

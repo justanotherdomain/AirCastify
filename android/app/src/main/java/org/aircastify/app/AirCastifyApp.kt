@@ -2,8 +2,10 @@ package org.aircastify.app
 
 import android.app.Activity
 import android.app.Application
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -20,6 +22,10 @@ import androidx.core.content.ContextCompat
 import java.io.File
 import java.io.IOException
 import java.net.DatagramSocket
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.MulticastSocket
+import java.net.NetworkInterface
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.aircastify.app.cast.CastError
@@ -52,6 +58,7 @@ private class AndroidPhone(private val context: Context) : Phone {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val programs = context.applicationInfo.nativeLibraryDir.orEmpty() // the only place Android runs programs from
     private val networks = LinkedHashSet<Network>() // Wi-Fi and Ethernet
+    @Volatile private var hotspot: NetworkInterface? = null
 
     // Not the cache folder, which Android may empty while the TV is playing
     override val temporary = File(context.noBackupFilesDir, "temporary")
@@ -68,7 +75,6 @@ private class AndroidPhone(private val context: Context) : Phone {
     init {
         val main = Handler(Looper.getMainLooper())
         val current = connectivity.getNetworkCapabilities(connectivity.activeNetwork)
-        onLocalNetwork.value = current?.isLocal == true
         onMobileData.value = current?.isMobile == true
         // A router without internet will do
         val local = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
@@ -78,9 +84,16 @@ private class AndroidPhone(private val context: Context) : Phone {
             override fun onLost(network: Network) = change { remove(network) }
             private fun change(change: MutableSet<Network>.() -> Unit) {
                 synchronized(networks) { networks.change() }
-                onLocalNetwork.value = networks.isNotEmpty()
+                lookAround()
+                main.postDelayed(::lookAround, 5000) // a Wi-Fi network that is gone can look like a hotspot for a moment
             }
         }, main)
+        // Android does not list the phone's own hotspot as a network, but a TV can be on it
+        ContextCompat.registerReceiver(context, object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) = lookAround()
+        }, IntentFilter("android.net.conn.TETHER_STATE_CHANGED"), ContextCompat.RECEIVER_EXPORTED)
+        lookAround()
+        if (current?.isLocal == true) onLocalNetwork.value = true // the callback follows in a moment
         connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) { onMobileData.value = capabilities.isMobile }
             override fun onLost(network: Network) { onMobileData.value = false }
@@ -88,11 +101,20 @@ private class AndroidPhone(private val context: Context) : Phone {
         Dlna.bindSocket = { socket -> bind { it.bindSocket(socket) } }
     }
 
+    private fun lookAround() {
+        hotspot = if (networks.isEmpty()) findHotspot() else null
+        onLocalNetwork.value = networks.isNotEmpty() || hotspot != null
+    }
+
     private val NetworkCapabilities.isLocal
         get() = hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     private val NetworkCapabilities.isMobile get() = hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) && !isLocal
 
-    override fun bind(socket: DatagramSocket) = bind { it.bindSocket(socket) }
+    override fun bind(socket: DatagramSocket) {
+        // The search would go out over mobile data otherwise
+        try { hotspot?.let { (socket as? MulticastSocket)?.networkInterface = it } } catch (_: IOException) {}
+        bind { it.bindSocket(socket) }
+    }
 
     private fun bind(bind: (Network) -> Unit) {
         // Some VPNs refuse this, and then the default route may still lead to the TV
@@ -146,3 +168,10 @@ private class AndroidPhone(private val context: Context) : Phone {
         try { ContextCompat.startForegroundService(context, Intent(context, CastService::class.java).setAction(CastService.CAST)) } catch (_: IllegalStateException) {}
     }
 }
+
+private fun findHotspot() =
+    try { NetworkInterface.getNetworkInterfaces()?.toList()?.firstOrNull { it.isUp && isHotspot(it.name, it.inetAddresses.toList()) } } catch (_: IOException) { null }
+
+/** By the names that phones give to Wi-Fi. Mobile data has private addresses too, but is called rmnet or ccmni. */
+internal fun isHotspot(name: String, addresses: List<InetAddress>) =
+    Regex("(wlan|swlan|ap|softap)\\d+").matches(name) && addresses.any { it is Inet4Address && it.isSiteLocalAddress }
