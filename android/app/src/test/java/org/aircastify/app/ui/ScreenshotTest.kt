@@ -25,6 +25,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.ExternalResource
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
@@ -54,10 +55,10 @@ class ScreenshotTest {
 
     @get:Rule(order = 1) val screen = createAndroidComposeRule<ComponentActivity>()
 
-    private fun show(name: String, state: CasterState, picture: Boolean = state.selected?.isTorrent == false && state.media != null, settle: Boolean = true, act: () -> Unit = {}) {
+    private fun show(name: String, state: CasterState, picture: Boolean = state.selected?.isTorrent == false && state.media != null, settle: Boolean = true, offered: String? = null, act: () -> Unit = {}) {
         screen.runOnUiThread { screen.activity.enableEdgeToEdge(SystemBarStyle.dark(0), SystemBarStyle.dark(0)) } // as MainActivity does
         val caster = DemoCaster(state, nearby = emptyList())
-        screen.setContent { AirCastifyScreen(caster) }
+        screen.setContent { AirCastifyScreen(caster, offered) }
         if (picture) screen.waitUntilExactlyOneExists(hasTestTag("picture"), 10_000)
         act()
         if (settle) screen.waitForIdle() else repeat(60) {
@@ -93,6 +94,11 @@ class ScreenshotTest {
     @Test fun add() = show("15-add-menu", ready) { tapText("Add") }
     // Under Robolectric any text field in a dialog keeps the screen busy for ever
     @Test fun link() = show("16-paste-link", Demo.empty, settle = false) { tapText("Paste torrent link") }
+
+    @Test fun torrentFromOutside() {
+        Robolectric.setupContentProvider(OpenTest.Files::class.java, "files")
+        show("17-torrent-from-outside", ready, offered = "content://files/Harbour.at.Dawn.S01.torrent") { repeat(10) { Thread.sleep(50); screen.waitForIdle() } }
+    }
 
     @Test @Config(qualifiers = "w892dp-h412dp-land-xhdpi") fun landscape() = show("20-landscape", casting)
     @Test @Config(qualifiers = "w892dp-h412dp-land-xhdpi") fun landscapeEmpty() = show("21-landscape-empty", Demo.empty)

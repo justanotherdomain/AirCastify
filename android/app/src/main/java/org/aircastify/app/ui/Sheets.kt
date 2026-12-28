@@ -43,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -58,9 +59,12 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.net.toUri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.aircastify.app.CastOptions
 import org.aircastify.app.CasterActions
 import org.aircastify.app.CasterState
@@ -206,22 +210,36 @@ private fun Delay(what: String, value: Double, onChange: (Double) -> Unit) =
         IconButton({ onChange(value + .5) }, Modifier.size(52.dp), value < 60) { Icon(Icons.Add, "$what half a second later") }
     }
 
+private const val PEERS_SEE_YOU = "Other people in the torrent can see your IP address."
+
+/** [start] is what the field holds at first. */
 @Composable
-fun LinkDialog(onAdd: (String) -> Unit, onClose: () -> Unit) {
-    var link by rememberSaveable { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onClose,
-        confirmButton = { TextButton({ onAdd(link); onClose() }, enabled = link.isNotBlank()) { Text("Add") } },
-        dismissButton = { TextButton(onClose) { Text("Cancel") } },
-        title = { Text("Paste torrent link") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(16.dp)) {
-                Text("Paste a magnet link or the web address of a .torrent file. Other people in the torrent can see your IP address.")
-                OutlinedTextField(link, { link = it }, Modifier.fillMaxWidth(), label = { Text("Link") }, placeholder = { Text("magnet:?xt=…") }, maxLines = 4)
-            }
-        },
-    )
+fun LinkDialog(start: String, onAdd: (String) -> Unit, onClose: () -> Unit) {
+    var link by rememberSaveable { mutableStateOf(start) }
+    TorrentDialog("Paste torrent link", link.isNotBlank(), { onAdd(link) }, onClose) {
+        Text("Paste a magnet link or the web address of a .torrent file. $PEERS_SEE_YOU")
+        OutlinedTextField(link, { link = it }, Modifier.fillMaxWidth(), label = { Text("Link") }, placeholder = { Text("magnet:?xt=…") }, maxLines = 4)
+    }
 }
+
+@Composable
+fun TorrentFileDialog(uri: String, onAdd: (String) -> Unit, onClose: () -> Unit) {
+    val context = LocalContext.current
+    val name by produceState("", uri) { value = withContext(Dispatchers.IO) { fileName(context, uri.toUri()) }.orEmpty() }
+    TorrentDialog("Add torrent file", true, { onAdd(uri) }, onClose) {
+        if (name.isNotEmpty()) Text(name, color = Brand.Text, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        Text(PEERS_SEE_YOU)
+    }
+}
+
+@Composable
+private fun TorrentDialog(title: String, ready: Boolean, onAdd: () -> Unit, onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) = AlertDialog(
+    onDismissRequest = onClose,
+    confirmButton = { TextButton({ onAdd(); onClose() }, enabled = ready) { Text("Add") } },
+    dismissButton = { TextButton(onClose) { Text("Cancel") } },
+    title = { Text(title) },
+    text = { Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(16.dp), content = content) },
+)
 
 @Composable
 fun AboutSheet(onClose: () -> Unit) {

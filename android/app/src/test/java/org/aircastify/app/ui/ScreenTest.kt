@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasStateDescription
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
@@ -64,6 +65,17 @@ class ScreenTest {
         assertFalse("cast" in called())
         tapText("Samsung 7 Series (55)")
         assertEquals(listOf("choose Samsung 7 Series (55)", "play Evening Sail", "cast"), called().takeLast(3))
+    }
+
+    @Test fun `the video waiting for a TV survives turning the phone`() {
+        caster = DemoCaster(ready.copy(television = null), nearby = emptyList())
+        val phone = StateRestorationTester(screen)
+        phone.setContent { AirCastifyScreen(caster) { casts++ } }
+        tap("Play on TV")
+        phone.emulateSavedInstanceStateRestore()
+        tapText("Samsung 7 Series (55)")
+        assertEquals(listOf("choose Samsung 7 Series (55)", "play Evening Sail", "cast"), called().takeLast(3))
+        assertEquals(1, casts)
     }
 
     @Test fun `choosing a TV alone plays nothing`() {

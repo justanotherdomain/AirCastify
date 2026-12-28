@@ -39,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,11 +70,12 @@ class Desk(
     val playPause: () -> Unit,
 )
 
+/** [offered] is a magnet link or torrent file from another app. Nothing is downloaded before the person agrees. */
 @Composable
-fun AirCastifyScreen(caster: CasterActions, onCast: () -> Unit = {}) {
+fun AirCastifyScreen(caster: CasterActions, offered: String? = null, onAnswered: (String) -> Unit = {}, onCast: () -> Unit = {}) {
     val state by caster.state.collectAsStateWithLifecycle()
     var sheet by rememberSaveable { mutableStateOf<Sheet?>(null) }
-    var waiting by remember { mutableStateOf<QueueItem?>(null) } // to play once a TV is chosen
+    var waiting by rememberSaveable { mutableStateOf<String?>(null) } // address of the video to play once a TV is chosen
     var scrub by remember { mutableStateOf<Double?>(null) }
 
     val context = LocalContext.current
@@ -87,7 +89,7 @@ fun AirCastifyScreen(caster: CasterActions, onCast: () -> Unit = {}) {
     fun play(item: QueueItem) {
         if (state.television == null) {
             if (!state.casting && !state.preparing) caster.select(item)
-            waiting = item
+            waiting = item.uri
             sheet = Sheet.Televisions
         } else {
             onCast()
@@ -118,15 +120,21 @@ fun AirCastifyScreen(caster: CasterActions, onCast: () -> Unit = {}) {
         when (sheet) {
             Sheet.Televisions -> TelevisionSheet(state, caster, ::close) { tv ->
                 caster.choose(tv)
-                waiting?.let { onCast(); caster.play(it) }
+                state.queue.find { it.uri == waiting }?.let { onCast(); caster.play(it) }
                 close()
             }
             Sheet.Sound -> SoundSheet(state, caster, ::close) {
                 subtitlePicker.launch(arrayOf("application/x-subrip", "text/*", "application/octet-stream"))
             }
-            Sheet.Link -> LinkDialog(caster::addLink, ::close)
+            Sheet.Link -> LinkDialog("", caster::addLink, ::close)
             Sheet.About -> AboutSheet(::close)
             null -> {}
+        }
+        offered?.let { address ->
+            key(address) {
+                if (address.startsWith("content:")) TorrentFileDialog(address, caster::addTorrentFile) { onAnswered(address) }
+                else LinkDialog(address, caster::addLink) { onAnswered(address) }
+            }
         }
         state.error?.let { message ->
             AlertDialog(
